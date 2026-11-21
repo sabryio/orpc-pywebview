@@ -74,7 +74,11 @@ def main():
         return
 
     print("Starting webview...")
-    webview.start(debug=True)
+    icon_path = Path(__file__).parent / "icon.ico"
+    if icon_path.exists():
+        webview.start(debug=True, icon=str(icon_path))
+    else:
+        webview.start(debug=True)
     print("Application closed.")
 
 
