@@ -1,0 +1,32 @@
+[project]
+name = "hello-world-desktop"
+version = "0.1.0"
+description = "Simple desktop app using pywebview and pystray"
+requires-python = ">=3.11"
+dependencies = [
+    "pywebview>=5.0.0",
+    "pythonnet>=3.0.0",
+    "clr_loader>=0.2.6",
+    "psutil>=5.9.0",
+    "Pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "pystray>=0.19.5",
+    "pyinstaller>=6.22.3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.ty.environment]
+root = ["."]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0", "ruff>=0.17.6", "ty>=0.0.107"]

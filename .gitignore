@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# PyInstaller artifacts
+*.spec
+hello-world.exe
+
+# Virtual environments
+.venv
+
+target
+node_modules
+.task

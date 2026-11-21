@@ -1,0 +1,282 @@
+version: "3"
+
+vars:
+  APP_NAME: hello-world
+  RUST_DIR: rust_core
+  FRONTEND_DIR: frontend
+  DIST_DIR: dist
+
+tasks:
+  # === SETUP & INSTALLATION ===
+
+  install:
+    desc: Install all dependencies (Python, Rust, Frontend)
+    cmds:
+      - task: install:python
+      - task: install:frontend
+
+  install:python:
+    desc: Install Python dependencies via uv
+    cmds:
+      - uv sync
+    sources:
+      - pyproject.toml
+      - uv.lock
+
+  install:frontend:
+    desc: Install frontend dependencies
+    dir: "{{.FRONTEND_DIR}}"
+    cmds:
+      - bun install
+    sources:
+      - package.json
+      - bun.lock
+    generates:
+      - node_modules/**/*
+    status:
+      - test -d node_modules
+
+  # === BUILDING ===
+
+  build:
+    desc: Build all components (Rust, Frontend)
+    cmds:
+      - task: build:rust
+      - task: build:frontend
+
+  build:rust:
+    desc: Build Rust core library
+    dir: "{{.RUST_DIR}}"
+    cmds:
+      - echo "🦀 Building Rust Core Library"
+      - cargo build --release
+      - python copy-build.py
+    sources:
+      - src/**/*.rs
+      - Cargo.toml
+    generates:
+      - ../src/hello_core/_native.pyd
+
+  build:frontend:
+    desc: Build React frontend
+    dir: "{{.FRONTEND_DIR}}"
+    deps: [install:frontend]
+    cmds:
+      - echo "🎨 Building React Frontend"
+      - bun run build
+    sources:
+      - src/**/*
+      - index.html
+      - package.json
+      - vite.config.ts
+    generates:
+      - ../{{.DIST_DIR}}/index.html
+      - ../{{.DIST_DIR}}/assets/**/*
+
+  build:exe:
+    desc: Build standalone executable with PyInstaller
+    deps: [build:frontend]
+    cmds:
+      - python build-exe.py
+    generates:
+      - "{{.APP_NAME}}.exe"
+
+  # === DEVELOPMENT ===
+
+  dev:
+    desc: Build and run in development mode
+    deps: [build]
+    cmds:
+      - echo "🎯 Starting application..."
+      - uv run main.py
+
+  run:
+    desc: Run the application (without rebuilding)
+    cmds:
+      - uv run main.py
+
+  # === TESTING ===
+
+  test:
+    desc: Run all tests
+    cmds:
+      - echo "🧪 Running tests..."
+      - uv run pytest tests/ -v
+
+  test:rust:
+    desc: Run Rust tests
+    dir: "{{.RUST_DIR}}"
+    cmds:
+      - cargo test
+
+  typecheck:
+    desc: Run type checkers
+    cmds:
+      - task: typecheck:python
+      - task: typecheck:frontend
+
+  typecheck:python:
+    desc: Type check Python code with ty
+    cmds:
+      - echo "🔍 Type checking Python code..."
+      - uv run ty check
+    ignore_error: true
+
+  typecheck:frontend:
+    desc: Type check TypeScript code
+    dir: "{{.FRONTEND_DIR}}"
+    cmds:
+      - echo "🔍 Type checking TypeScript code..."
+      - bun run typecheck
+    ignore_error: true
+
+  lint:
+    desc: Run linters
+    cmds:
+      - task: lint:python
+      - task: lint:frontend
+
+  lint:python:
+    desc: Lint Python code
+    cmds:
+      - echo "🔍 Linting Python code..."
+      - uv run ruff check src/ main.py
+    ignore_error: true
+
+  lint:frontend:
+    desc: Lint frontend code
+    dir: "{{.FRONTEND_DIR}}"
+    cmds:
+      - echo "🔍 Linting frontend code..."
+      - bun run lint
+    ignore_error: true
+
+  # === CLEANING ===
+
+  clean:
+    desc: Clean all build artifacts
+    cmds:
+      - task: clean:rust
+      - task: clean:frontend
+      - task: clean:python
+      - echo "✓ All clean!"
+
+  clean:rust:
+    desc: Clean Rust build artifacts
+    dir: "{{.RUST_DIR}}"
+    cmds:
+      - cargo clean
+      - cmd: Remove-Item -Path "../src/hello_core/_native.pyd" -Force -ErrorAction SilentlyContinue
+        platforms: [windows]
+      - cmd: rm -f ../src/hello_core/_native.pyd
+        platforms: [linux, darwin]
+
+  clean:frontend:
+    desc: Clean frontend build artifacts
+    dir: "{{.FRONTEND_DIR}}"
+    cmds:
+      - cmd: Remove-Item -Path "../{{.DIST_DIR}}" -Recurse -Force -ErrorAction SilentlyContinue
+        platforms: [windows]
+      - cmd: rm -rf ../{{.DIST_DIR}}
+        platforms: [linux, darwin]
+
+  clean:python:
+    desc: Clean Python cache and build artifacts
+    cmds:
+      - cmd: |
+          Remove-Item -Path "build", "*.spec" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem -Path . -Filter "__pycache__" -Recurse | Remove-Item -Recurse -Force
+          Get-ChildItem -Path . -Filter "*.pyc" -Recurse | Remove-Item -Force
+        platforms: [windows]
+      - cmd: |
+          rm -rf build *.spec
+          find . -type d -name "__pycache__" -exec rm -rf {} +
+          find . -type f -name "*.pyc" -delete
+        platforms: [linux, darwin]
+
+  # === UTILITIES ===
+
+  check:
+    desc: Check if all required tools are installed
+    cmds:
+      - cmd: |
+          Write-Host "🔍 Checking required tools..." -ForegroundColor Cyan
+          $tools = @{
+            "uv" = "Python package manager"
+            "cargo" = "Rust compiler"
+            "bun" = "JavaScript runtime"
+          }
+          foreach ($tool in $tools.Keys) {
+            if (Get-Command $tool -ErrorAction SilentlyContinue) {
+              Write-Host "✓ $tool ($($tools[$tool]))" -ForegroundColor Green
+            } else {
+              Write-Host "✗ $tool ($($tools[$tool])) - NOT FOUND" -ForegroundColor Red
+            }
+          }
+        platforms: [windows]
+
+  format:
+    desc: Format all code
+    cmds:
+      - task: format:python
+      - task: format:rust
+      - task: format:frontend
+
+  format:python:
+    desc: Format Python code
+    cmds:
+      - uv run ruff format src/ main.py
+
+  format:rust:
+    desc: Format Rust code
+    dir: "{{.RUST_DIR}}"
+    cmds:
+      - cargo fmt
+
+  format:frontend:
+    desc: Format frontend code
+    dir: "{{.FRONTEND_DIR}}"
+    cmds:
+      - bun run format
+    ignore_error: true
+
+  info:
+    desc: Show project information
+    cmds:
+      - cmd: |
+          Write-Host "📋 Project Information" -ForegroundColor Cyan
+          Write-Host "======================" -ForegroundColor Cyan
+          Write-Host ""
+          Write-Host "App Name: {{.APP_NAME}}" -ForegroundColor White
+          Write-Host "Python Backend: src/" -ForegroundColor White
+          Write-Host "Rust Core: {{.RUST_DIR}}/" -ForegroundColor White
+          Write-Host "Frontend: {{.FRONTEND_DIR}}/" -ForegroundColor White
+          Write-Host "Build Output: {{.DIST_DIR}}/" -ForegroundColor White
+          Write-Host ""
+          Write-Host "Architecture: Clean Architecture with Pydantic" -ForegroundColor White
+          Write-Host "  - Domain Layer: src/domain/" -ForegroundColor Gray
+          Write-Host "  - Application Layer: src/application/" -ForegroundColor Gray
+          Write-Host "  - Infrastructure Layer: src/infrastructure/" -ForegroundColor Gray
+          Write-Host "  - Presentation Layer: src/presentation/" -ForegroundColor Gray
+        platforms: [windows]
+
+  # === SHORTCUTS ===
+
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  all:
+    desc: Build everything from scratch
+    cmds:
+      - task: clean
+      - task: install
+      - task: build
+
+  watch:
+    desc: Watch for changes and rebuild
+    dir: "{{.FRONTEND_DIR}}"
+    cmds:
+      - echo "👀 Watching for changes..."
+      - bun run dev
