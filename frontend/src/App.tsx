@@ -6,6 +6,7 @@ import {
   useCalculateStats,
   useCloseApp,
   useGetMessage,
+  usePywebViewState,
   useRustInfo,
   useShowNotification,
   useSystemInfo,
@@ -18,6 +19,7 @@ function App() {
 
   const rustInfoQuery = useRustInfo();
   const systemInfoQuery = useSystemInfo();
+  const pywebViewState = usePywebViewState();
 
   const getMessageMutation = useGetMessage();
   const analyzeMutation = useAnalyzeText();
@@ -175,6 +177,11 @@ function App() {
         <div className="rust-badge">
           {rustAvailable ? "🦀 Rust Enabled" : "🐍 Python Only"}
         </div>
+        {pywebViewState.counter !== undefined && (
+          <div className="rust-badge">
+            Clicks: {String(pywebViewState.counter)}
+          </div>
+        )}
       </div>
 
       <div className="message">

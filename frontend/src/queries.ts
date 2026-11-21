@@ -1,5 +1,6 @@
 // TanStack Query hooks — query key factory, queries, and mutations.
 
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import * as api from "./api";
@@ -36,8 +37,35 @@ export function useSystemInfo() {
 }
 
 // ---------------------------------------------------------------------------
-// Mutations — user-triggered actions with side effects
+// pywebview state — push-based updates from Python via window.pywebview.state
 // ---------------------------------------------------------------------------
+
+/**
+ * Listen for state changes pushed from Python via `pywebview.state`.
+ * Fires `change` events with `event.detail = { key, value }`.
+ *
+ * Must be used after `pywebviewready` (App is gated behind usePywebViewReady).
+ */
+export function usePywebViewState() {
+  const [state, setState] = useState<Record<string, unknown>>({});
+
+  useEffect(() => {
+    const pywebviewState = window.pywebview?.state;
+    if (!pywebviewState) return;
+
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ key: string; value: unknown }>).detail;
+      if (detail) {
+        setState((prev) => ({ ...prev, [detail.key]: detail.value }));
+      }
+    };
+
+    pywebviewState.addEventListener("change", handler);
+    return () => pywebviewState.removeEventListener("change", handler);
+  }, []);
+
+  return state;
+}
 
 /** Get greeting message (increments counter on backend). */
 export function useGetMessage() {

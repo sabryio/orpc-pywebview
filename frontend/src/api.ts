@@ -25,6 +25,9 @@ declare global {
         show_notification: (message: string) => Promise<unknown>;
         close_app: () => Promise<void>;
       };
+      state?: EventTarget;
+      platform?: string;
+      token?: string;
     };
   }
 }
@@ -57,7 +60,9 @@ export async function calculateFibonacci(n: number) {
 }
 
 export async function calculateStats(numbers: number[]) {
-  return statisticsResponseSchema.parse(await getApi().calculate_stats(numbers));
+  return statisticsResponseSchema.parse(
+    await getApi().calculate_stats(numbers),
+  );
 }
 
 export async function sendNotification(message: string) {

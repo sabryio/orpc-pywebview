@@ -1,8 +1,8 @@
 [package]
 name = "hello-world-core"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.70"
+edition = "2024"
+rust-version = "1.99"
 
 [lib]
 name = "_native"

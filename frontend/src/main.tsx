@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "./index.css";
@@ -18,10 +18,48 @@ const queryClient = new QueryClient({
   },
 });
 
+/**
+ * Wait for pywebview to inject the JS API.
+ *
+ * pywebview dispatches a `pywebviewready` CustomEvent on window once
+ * window.pywebview.api is available. If the API was already injected
+ * before React mounted (common in the built exe), the initial state
+ * check catches it.
+ */
+function usePywebViewReady() {
+  const [ready, setReady] = useState(() => !!window.pywebview?.api);
+
+  useEffect(() => {
+    if (ready) return;
+    const handler = () => setReady(true);
+    window.addEventListener("pywebviewready", handler);
+    return () => window.removeEventListener("pywebviewready", handler);
+  }, [ready]);
+
+  return ready;
+}
+
+// oxlint-disable-next-line react/only-export-components
+function AppRoot() {
+  const ready = usePywebViewReady();
+
+  if (!ready) {
+    return (
+      <div className="container">
+        <div className="message">
+          <pre>Starting backend...</pre>
+        </div>
+      </div>
+    );
+  }
+
+  return <App />;
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <AppRoot />
     </QueryClientProvider>
   </StrictMode>,
 );

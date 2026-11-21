@@ -42,6 +42,9 @@ class Api:
         """
         try:
             response = self._message_service.get_message()
+            # Push counter to frontend via pywebview.state for reactive updates
+            if webview.windows:
+                webview.windows[0].state["counter"] = response.count
             return response.model_dump()
         except Exception as e:
             print(f"Error in get_message: {e}")
