@@ -1,7 +1,5 @@
 """Shared test fixtures and helpers."""
 
-from typing import Any
-
 import pytest
 
 from src.domain.interfaces import (
@@ -37,7 +35,7 @@ RUST_AVAILABLE = _is_rust_available()
 class FakeCounterRepository(ICounterRepository):
     """Fake counter repository with controllable state."""
 
-    def __init__(self, count: int = 0, state: dict[str, Any] | None = None):
+    def __init__(self, count: int = 0, state: dict[str, object] | None = None) -> None:
         self._counter = count
         self._state = state
 
@@ -48,14 +46,14 @@ class FakeCounterRepository(ICounterRepository):
     def get_count(self) -> int:
         return self._counter
 
-    def get_state(self) -> dict[str, Any] | None:
+    def get_state(self) -> dict[str, object] | None:
         return self._state
 
 
 class FakeTextAnalyzer(ITextAnalyzer):
     """Fake text analyzer returning a fixed result."""
 
-    def __init__(self, analysis: TextAnalysis | None = None):
+    def __init__(self, analysis: TextAnalysis | None = None) -> None:
         self._analysis = analysis or TextAnalysis(characters=0, words=0, lines=0)
 
     def analyze(self, text: str) -> TextAnalysis:
@@ -65,7 +63,7 @@ class FakeTextAnalyzer(ITextAnalyzer):
 class FakeMathCalculator(IMathCalculator):
     """Fake math calculator with controllable results."""
 
-    def __init__(self, fib_result: int = 0, stats: Statistics | None = None):
+    def __init__(self, fib_result: int = 0, stats: Statistics | None = None) -> None:
         self._fib_result = fib_result
         self._stats = stats or Statistics(count=0, mean=0.0, stdev=0.0)
 
@@ -79,7 +77,7 @@ class FakeMathCalculator(IMathCalculator):
 class FakeSystemInfoProvider(ISystemInfoProvider):
     """Fake system info provider returning a fixed result."""
 
-    def __init__(self, info: SystemInfo | None = None):
+    def __init__(self, info: SystemInfo | None = None) -> None:
         self._info = info or SystemInfo(os="test", arch="test")
 
     def get_system_info(self) -> SystemInfo:
@@ -112,7 +110,7 @@ def fake_system_info() -> FakeSystemInfoProvider:
 
 
 @pytest.fixture
-def rust_core():
+def rust_core() -> object:
     """Return a RustCore instance if Rust is available, else skip."""
     if not RUST_AVAILABLE:
         pytest.skip("Rust core not available")

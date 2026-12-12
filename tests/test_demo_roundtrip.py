@@ -9,13 +9,19 @@ equivalent of clicking through the demo window.
 from __future__ import annotations
 
 import time
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import cast
 
 import pytest
 
-from orpc_bridge import FRAME_STATE_KEY, SUB_ID_KEY
+from orpc_bridge import FRAME_STATE_KEY, SUB_ID_KEY, Frame
 from src.infrastructure.container import DependencyContainer
 from src.presentation import Api
+
+
+def nested(payload: dict[str, object], key: str) -> dict[str, object]:
+    """Reads a nested JSON object out of a procedure result."""
+    return cast("dict[str, object]", payload[key])
 
 
 class LinkWindow:
@@ -23,9 +29,9 @@ class LinkWindow:
 
     class _State:
         def __init__(self) -> None:
-            self.assignments: list[tuple[str, Any]] = []
+            self.assignments: list[tuple[str, object]] = []
 
-        def __setattr__(self, key: str, value: Any) -> None:
+        def __setattr__(self, key: str, value: object) -> None:
             if key != "assignments":
                 self.assignments.append((key, value))
             object.__setattr__(self, key, value)
@@ -33,15 +39,18 @@ class LinkWindow:
     def __init__(self) -> None:
         self.state = LinkWindow._State()
 
-    def frames(self, sub_id: str) -> list[dict[str, Any]]:
+    def frames(self, sub_id: str) -> list[Frame]:
+        recorded = [
+            cast("dict[str, object]", value)
+            for key, value in self.state.assignments
+            if key == FRAME_STATE_KEY
+        ]
         return [
-            envelope["frame"]
-            for key, envelope in self.state.assignments
-            if key == FRAME_STATE_KEY and envelope["id"] == sub_id
+            cast("Frame", envelope["frame"]) for envelope in recorded if envelope["id"] == sub_id
         ]
 
 
-def wait_for(predicate, timeout: float = 2.0) -> bool:
+def wait_for(predicate: Callable[[], bool], timeout: float = 2.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -51,7 +60,7 @@ def wait_for(predicate, timeout: float = 2.0) -> bool:
 
 
 @pytest.fixture
-def demo():
+def demo() -> Iterator[tuple[Api, LinkWindow]]:
     api = Api(DependencyContainer())
     window = LinkWindow()
     api.attach_window(window)
@@ -61,14 +70,16 @@ def demo():
         api._clock.stop()
 
 
-def test_regular_procedures_return_the_contract_shapes(demo) -> None:
+def test_regular_procedures_return_the_contract_shapes(
+    demo: tuple[Api, LinkWindow],
+) -> None:
     api, _ = demo
 
     message = api.get_message()
     assert set(message) >= {"message", "timestamp", "backend", "count"}
 
     analysis = api.analyze_text({"text": "hello world"})
-    assert analysis["analysis"]["words"] == 2
+    assert nested(analysis, "analysis")["words"] == 2
 
     fib = api.calculate_fibonacci({"n": 10})
     assert fib["result"] == 55
@@ -77,13 +88,13 @@ def test_regular_procedures_return_the_contract_shapes(demo) -> None:
     assert api.get_rust_info()["available"] in (True, False)
 
 
-def test_invalid_input_raises_so_the_promise_rejects(demo) -> None:
+def test_invalid_input_raises_so_the_promise_rejects(demo: tuple[Api, LinkWindow]) -> None:
     api, _ = demo
     with pytest.raises(ValueError):
         api.calculate_fibonacci({"n": -1})
 
 
-def test_counter_stream_replays_then_broadcasts(demo) -> None:
+def test_counter_stream_replays_then_broadcasts(demo: tuple[Api, LinkWindow]) -> None:
     api, window = demo
 
     start = api.get_message()["count"]
@@ -99,7 +110,7 @@ def test_counter_stream_replays_then_broadcasts(demo) -> None:
     )
 
 
-def test_cancelled_stream_stops_receiving_frames(demo) -> None:
+def test_cancelled_stream_stops_receiving_frames(demo: tuple[Api, LinkWindow]) -> None:
     api, window = demo
 
     descriptor = api.watch_counter()
@@ -115,13 +126,13 @@ def test_cancelled_stream_stops_receiving_frames(demo) -> None:
     assert len(window.frames(sub_id)) == before
 
 
-def test_server_time_keeps_pushing_on_its_state_key(demo) -> None:
+def test_server_time_keeps_pushing_on_its_state_key(demo: tuple[Api, LinkWindow]) -> None:
     _, window = demo
     assert wait_for(
         lambda: any(key == "server_time" for key, _ in window.state.assignments), timeout=3.0
     )
 
 
-def test_unknown_subscription_is_not_acknowledged(demo) -> None:
+def test_unknown_subscription_is_not_acknowledged(demo: tuple[Api, LinkWindow]) -> None:
     api, _ = demo
     assert api.sub_ready("stale-id") == {"ready": False, "reason": "unknown-subscription"}

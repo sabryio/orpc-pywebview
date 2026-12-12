@@ -5,7 +5,8 @@ from __future__ import annotations
 import inspect
 import threading
 import time
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import cast
 
 import pytest
 
@@ -15,9 +16,21 @@ from orpc_bridge import (
     SUB_DESCRIPTOR_KIND,
     SUB_ID_KEY,
     Bridge,
+    Descriptor,
+    Envelope,
+    Frame,
     SubscriptionHub,
     push_state,
 )
+
+
+def envelope_frame(envelope: Envelope) -> Frame:
+    """The frame inside an envelope.
+
+    The state channel carries plain JSON objects, so the frame is one of the
+    envelope's values and has to be named as a frame again here.
+    """
+    return cast("Frame", envelope["frame"])
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -29,9 +42,9 @@ class RecordingWindow:
 
     class _State:
         def __init__(self) -> None:
-            self.assignments: list[tuple[str, Any]] = []
+            self.assignments: list[tuple[str, object]] = []
 
-        def __setattr__(self, key: str, value: Any) -> None:
+        def __setattr__(self, key: str, value: object) -> None:
             if key != "assignments":
                 self.assignments.append((key, value))
             object.__setattr__(self, key, value)
@@ -39,22 +52,26 @@ class RecordingWindow:
     def __init__(self) -> None:
         self.state = RecordingWindow._State()
 
-    def frames(self, sub_id: str | None = None) -> list[dict[str, Any]]:
+    def frames(self, sub_id: str | None = None) -> list[Frame]:
         return [
-            envelope["frame"]
-            for key, envelope in self.state.assignments
-            if key == FRAME_STATE_KEY and (sub_id is None or envelope["id"] == sub_id)
+            envelope_frame(envelope)
+            for envelope in self.envelopes()
+            if sub_id is None or envelope["id"] == sub_id
         ]
 
-    def envelopes(self) -> list[dict[str, Any]]:
-        return [value for key, value in self.state.assignments if key == FRAME_STATE_KEY]
+    def envelopes(self) -> list[Envelope]:
+        return [
+            cast("Envelope", value)
+            for key, value in self.state.assignments
+            if key == FRAME_STATE_KEY
+        ]
 
 
 class DeadWindow:
     """A window whose state proxy refuses every write."""
 
     class _State:
-        def __setattr__(self, key: str, value: Any) -> None:
+        def __setattr__(self, key: str, value: object) -> None:
             raise RuntimeError("window is gone")
 
     def __init__(self) -> None:
@@ -71,7 +88,7 @@ def hub(window: RecordingWindow) -> SubscriptionHub:
     return SubscriptionHub(window)
 
 
-def wait_for(predicate, timeout: float = 2.0) -> bool:
+def wait_for(predicate: Callable[[], bool], timeout: float = 2.0) -> bool:
     """Polls until predicate() is true. Returns the final result."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -148,7 +165,8 @@ def test_identical_frames_survive_pywebview_state_deduplication(
     window: RecordingWindow,
 ) -> None:
     """Regression: real pywebview `State` drops repeated equal assignments."""
-    webview = pytest.importorskip("webview")
+    pytest.importorskip("webview")
+    from webview.state import State
 
     class Events:
         class loaded:
@@ -165,7 +183,7 @@ def test_identical_frames_survive_pywebview_state_deduplication(
             self.scripts.append(script)
 
     js_window = JsWindow()
-    state = webview.state.State(js_window)
+    state = State(js_window)
     hub = SubscriptionHub(type("W", (), {"state": state})())
     descriptor = hub.open(topic="job-5")
     hub.mark_ready(descriptor[SUB_ID_KEY])
@@ -345,7 +363,7 @@ def test_an_unserialisable_value_fails_the_stream_instead_of_stalling(
     frames = window.frames()
     assert len(frames) == 1
     assert frames[0]["event"] == "error"
-    assert "not JSON-serialisable" in frames[0]["data"]
+    assert "not JSON-serialisable" in str(frames[0]["data"])
     assert hub.topics() == []
 
 
@@ -384,7 +402,7 @@ def test_cancelled_subscription_receives_no_frames(
 
 def test_wait_ready_releases_a_blocked_worker_on_cancel(hub: SubscriptionHub) -> None:
     descriptor = hub.open(topic="job-17")
-    result: dict[str, Any] = {}
+    result: dict[str, object] = {}
 
     def worker() -> None:
         started = time.monotonic()
@@ -420,7 +438,7 @@ def test_bridge_procedure_decorator_returns_the_original_function() -> None:
     bridge = Bridge()
 
     @bridge.procedure
-    def ping(payload: Any = None) -> str:
+    def ping(payload: object = None) -> str:
         return "pong"
 
     assert ping() == "pong"
@@ -432,7 +450,7 @@ def test_bridge_procedure_accepts_an_explicit_name() -> None:
     bridge = Bridge()
 
     @bridge.procedure(name="renamed")
-    def original(payload: Any = None) -> str:
+    def original(payload: object = None) -> str:
         return "ok"
 
     assert bridge.names() == ["renamed"]
@@ -472,10 +490,10 @@ def test_bridge_stream_publishes_values_then_closes(
     bridge = Bridge(SubscriptionHub(window))
 
     @bridge.stream
-    def counter(payload: Any = None):
+    def counter(payload: object = None) -> Iterator[int]:
         yield from range(3)
 
-    descriptor = bridge.counter()
+    descriptor = cast("Descriptor", bridge.counter())
     sub_id = descriptor[SUB_ID_KEY]
     assert bridge.sub_ready(sub_id) == {"ready": True}
 
@@ -494,10 +512,10 @@ def test_bridge_stream_passes_the_payload_to_the_generator(
     bridge = Bridge(SubscriptionHub(window))
 
     @bridge.stream
-    def echo(payload: Any = None):
-        yield payload["text"]
+    def echo(payload: dict[str, object] | None = None) -> Iterator[object]:
+        yield (payload or {})["text"]
 
-    descriptor = bridge.echo({"text": "hello"})
+    descriptor = cast("Descriptor", bridge.echo({"text": "hello"}))
     bridge.sub_ready(descriptor[SUB_ID_KEY])
 
     expected = [{"event": "message", "data": "hello"}, {"event": "close"}]
@@ -510,11 +528,11 @@ def test_bridge_stream_reports_a_generator_failure_as_an_error_frame(
     bridge = Bridge(SubscriptionHub(window))
 
     @bridge.stream
-    def broken(payload: Any = None):
+    def broken(payload: object = None) -> Iterator[int]:
         yield 1
         raise RuntimeError("generator exploded")
 
-    descriptor = bridge.broken()
+    descriptor = cast("Descriptor", bridge.broken())
     bridge.sub_ready(descriptor[SUB_ID_KEY])
 
     failure = [{"event": "error", "data": "generator exploded"}]
@@ -527,11 +545,11 @@ def test_bridge_stream_reports_a_failure_raised_before_the_first_value(
     bridge = Bridge(SubscriptionHub(window))
 
     @bridge.stream
-    def broken(payload: Any = None):
+    def broken(payload: object = None) -> Iterator[int]:
         raise ValueError("no source")
         yield 1  # pragma: no cover - makes this a generator function
 
-    descriptor = bridge.broken()
+    descriptor = cast("Descriptor", bridge.broken())
     bridge.sub_ready(descriptor[SUB_ID_KEY])
 
     assert wait_for(lambda: window.frames() == [{"event": "error", "data": "no source"}])
@@ -544,7 +562,7 @@ def test_bridge_stream_stops_when_the_consumer_cancels(
     produced: list[int] = []
 
     @bridge.stream
-    def forever(payload: Any = None):
+    def forever(payload: object = None) -> Iterator[int]:
         value = 0
         while True:
             produced.append(value)
@@ -552,7 +570,7 @@ def test_bridge_stream_stops_when_the_consumer_cancels(
             value += 1
             time.sleep(0.01)
 
-    descriptor = bridge.forever()
+    descriptor = cast("Descriptor", bridge.forever())
     sub_id = descriptor[SUB_ID_KEY]
     bridge.sub_ready(sub_id)
     assert wait_for(lambda: len(produced) > 2)
@@ -573,7 +591,7 @@ def test_bridge_stream_drops_the_subscription_when_readiness_never_arrives(
     started = threading.Event()
 
     @bridge.stream
-    def never_consumed(payload: Any = None):
+    def never_consumed(payload: object = None) -> Iterator[int]:
         started.set()
         yield 1
 
@@ -602,11 +620,11 @@ def test_bridge_exposes_only_procedures_and_the_protocol_handlers() -> None:
     bridge = Bridge()
 
     @bridge.procedure
-    def add(payload: Any = None) -> dict:
+    def add(payload: object = None) -> dict[str, object]:
         return {"sum": 1}
 
     @bridge.stream
-    def ticks(payload: Any = None):
+    def ticks(payload: object = None) -> Iterator[int]:
         yield 1
 
     assert exposed_names(bridge) == {"add", "ticks", "sub_ready", "sub_cancel"}

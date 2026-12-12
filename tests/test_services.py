@@ -24,7 +24,7 @@ from tests.conftest import (
 
 
 class TestMessageService:
-    def test_get_message_default_name(self):
+    def test_get_message_default_name(self) -> None:
         repo = FakeCounterRepository(count=0, state={"counter": 1})
         service = MessageService(repo, BackendType.PYTHON)
         result = service.get_message()
@@ -34,7 +34,7 @@ class TestMessageService:
         assert result.backend == BackendType.PYTHON
         assert result.state == {"counter": 1}
 
-    def test_get_message_custom_name(self):
+    def test_get_message_custom_name(self) -> None:
         repo = FakeCounterRepository(count=4)
         service = MessageService(repo, BackendType.PYTHON)
         result = service.get_message("Alice")
@@ -42,7 +42,7 @@ class TestMessageService:
         assert result.message == "🚀 Hello, Alice! You've clicked 4 times."
         assert result.count == 4
 
-    def test_get_message_does_not_increment_counter(self):
+    def test_get_message_does_not_increment_counter(self) -> None:
         repo = FakeCounterRepository(count=10)
         service = MessageService(repo, BackendType.PYTHON)
         first = service.get_message()
@@ -51,7 +51,7 @@ class TestMessageService:
         assert repo._counter == 10
         assert first.count == second.count == 10
 
-    def test_increment_advances_counter(self):
+    def test_increment_advances_counter(self) -> None:
         repo = FakeCounterRepository(count=10)
         service = MessageService(repo, BackendType.PYTHON)
 
@@ -59,28 +59,28 @@ class TestMessageService:
         assert service.increment() == 12
         assert repo._counter == 12
 
-    def test_current_count_reads_without_mutating(self):
+    def test_current_count_reads_without_mutating(self) -> None:
         repo = FakeCounterRepository(count=7)
         service = MessageService(repo, BackendType.PYTHON)
 
         assert service.current_count() == 7
         assert repo._counter == 7
 
-    def test_state_exposes_repository_state(self):
+    def test_state_exposes_repository_state(self) -> None:
         repo = FakeCounterRepository(count=2, state={"counter": 2})
         service = MessageService(repo, BackendType.PYTHON)
 
         assert service.state() == {"counter": 2}
         assert repo._counter == 2
 
-    def test_get_message_state_none(self):
+    def test_get_message_state_none(self) -> None:
         repo = FakeCounterRepository(state=None)
         service = MessageService(repo, BackendType.PYTHON)
         result = service.get_message()
 
         assert result.state is None
 
-    def test_timestamp_is_string(self):
+    def test_timestamp_is_string(self) -> None:
         repo = FakeCounterRepository()
         service = MessageService(repo, BackendType.PYTHON)
         result = service.get_message()
@@ -89,7 +89,9 @@ class TestMessageService:
         # Should parse as a valid datetime
         datetime.strptime(result.timestamp, "%Y-%m-%d %H:%M:%S")
 
-    def test_rust_backend_uses_python_fallback_when_no_rust(self, monkeypatch):
+    def test_rust_backend_uses_python_fallback_when_no_rust(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """When Rust is not available, MessageService falls back to Python format."""
         # Force ImportError for _native
         import src.hello_core
@@ -102,7 +104,7 @@ class TestMessageService:
 
         assert "🚀 Hello, Test! You've clicked 0 times." in result.message
 
-    def test_rust_backend_uses_native_format(self, monkeypatch):
+    def test_rust_backend_uses_native_format(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """When Rust is available, MessageService uses _native.format_message."""
         from tests.conftest import RUST_AVAILABLE
 
@@ -124,7 +126,7 @@ class TestMessageService:
 
 
 class TestTextAnalysisService:
-    def test_analyze_text_returns_response(self):
+    def test_analyze_text_returns_response(self) -> None:
         analysis = TextAnalysis(characters=11, words=2, lines=1)
         analyzer = FakeTextAnalyzer(analysis=analysis)
         service = TextAnalysisService(analyzer, BackendType.PYTHON)
@@ -134,7 +136,7 @@ class TestTextAnalysisService:
         assert result.analysis == analysis
         assert result.backend == BackendType.PYTHON
 
-    def test_analyze_text_serializes_backend_as_value(self):
+    def test_analyze_text_serializes_backend_as_value(self) -> None:
         analyzer = FakeTextAnalyzer()
         service = TextAnalysisService(analyzer, BackendType.RUST)
 
@@ -149,7 +151,7 @@ class TestTextAnalysisService:
 
 
 class TestMathService:
-    def test_calculate_fibonacci(self):
+    def test_calculate_fibonacci(self) -> None:
         calc = FakeMathCalculator(fib_result=55)
         service = MathService(calc, BackendType.PYTHON)
 
@@ -159,7 +161,7 @@ class TestMathService:
         assert result.time_ms >= 0
         assert result.backend == BackendType.PYTHON
 
-    def test_calculate_statistics(self):
+    def test_calculate_statistics(self) -> None:
         stats = Statistics(count=5, mean=3.0, stdev=1.58)
         calc = FakeMathCalculator(stats=stats)
         service = MathService(calc, BackendType.RUST)
@@ -169,7 +171,7 @@ class TestMathService:
         assert result.stats == stats
         assert result.backend == BackendType.RUST
 
-    def test_calculate_statistics_serializes_backend(self):
+    def test_calculate_statistics_serializes_backend(self) -> None:
         calc = FakeMathCalculator()
         service = MathService(calc, BackendType.PYTHON)
 
@@ -184,7 +186,7 @@ class TestMathService:
 
 
 class TestSystemService:
-    def test_get_system_info(self):
+    def test_get_system_info(self) -> None:
         info = SystemInfo(os="Linux", arch="x86_64", python_version="3.12.0")
         provider = FakeSystemInfoProvider(info=info)
         service = SystemService(provider)

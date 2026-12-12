@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import cast
 
 import pytest
 
@@ -20,11 +21,13 @@ from orpc_bridge import (
     SUB_DESCRIPTOR_KIND,
     SUB_ID_KEY,
     Bridge,
+    Descriptor,
+    Envelope,
     SubscriptionHub,
     is_descriptor,
     push_state,
 )
-from tests.test_orpc_bridge import DeadWindow, RecordingWindow, wait_for
+from tests.test_orpc_bridge import DeadWindow, RecordingWindow, envelope_frame, wait_for
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -57,7 +60,7 @@ class _Cycle:
     """A dict that contains itself."""
 
 
-CYCLE: dict[str, Any] = {}
+CYCLE: dict[str, object] = {}
 CYCLE["self"] = CYCLE
 
 UNDECODABLE_VALUES = [
@@ -72,7 +75,7 @@ UNDECODABLE_VALUES = [
 
 
 @pytest.mark.parametrize("value", UNDECODABLE_VALUES)
-def test_a_procedure_result_the_page_cannot_decode_is_reported_not_hung(value: Any) -> None:
+def test_a_procedure_result_the_page_cannot_decode_is_reported_not_hung(value: object) -> None:
     """pywebview writes the result with json.dumps and the page reads it with JSON.parse.
 
     For NaN and Infinity the two disagree: the write succeeds, the parse throws
@@ -83,7 +86,7 @@ def test_a_procedure_result_the_page_cannot_decode_is_reported_not_hung(value: A
     bridge = Bridge()
 
     @bridge.procedure
-    def undecodable(payload: Any = None) -> Any:
+    def undecodable(payload: object = None) -> object:
         return value
 
     with pytest.raises(TypeError, match="cannot decode"):
@@ -94,7 +97,7 @@ def test_a_procedure_result_the_page_can_decode_passes_through() -> None:
     bridge = Bridge()
 
     @bridge.procedure
-    def fine(payload: Any = None) -> dict:
+    def fine(payload: object = None) -> dict[str, object]:
         return {"ok": True, "nested": [1, 2.5, None, "text"]}
 
     assert bridge.fine() == {"ok": True, "nested": [1, 2.5, None, "text"]}
@@ -105,7 +108,7 @@ def test_a_procedure_exception_reaches_the_page_unchanged() -> None:
     bridge = Bridge()
 
     @bridge.procedure
-    def rejects(payload: Any = None) -> None:
+    def rejects(payload: object = None) -> None:
         raise ValueError("text must not be empty")
 
     with pytest.raises(ValueError, match="text must not be empty"):
@@ -125,7 +128,7 @@ def test_a_base_exception_in_a_procedure_becomes_an_error_instead_of_a_hang(
     bridge = Bridge()
 
     @bridge.procedure
-    def aborts(payload: Any = None) -> None:
+    def aborts(payload: object = None) -> None:
         raise exc_type("stop")
 
     with pytest.raises(RuntimeError, match=exc_type.__name__):
@@ -135,10 +138,10 @@ def test_a_base_exception_in_a_procedure_becomes_an_error_instead_of_a_hang(
 def test_a_procedure_called_without_input_receives_none() -> None:
     """`undefined` input is not sent at all, so the payload defaults to None."""
     bridge = Bridge()
-    seen: list[Any] = []
+    seen: list[object] = []
 
     @bridge.procedure
-    def echo(payload: Any = None) -> Any:
+    def echo(payload: object = None) -> object:
         seen.append(payload)
         return payload
 
@@ -175,7 +178,9 @@ def test_register_refuses_a_name_the_protocol_owns(name: str) -> None:
 def test_register_refuses_a_non_callable_and_an_empty_name() -> None:
     bridge = Bridge()
     with pytest.raises(TypeError):
-        bridge.register("not_a_function", "nope")  # type: ignore[arg-type]
+        # Deliberate: the page can pass anything to register(); it must refuse a
+        # non-callable here instead of failing at call time.
+        bridge.register("not_a_function", "nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
         bridge.register("   ", lambda payload=None: None)
 
@@ -204,7 +209,7 @@ def test_a_descriptor_with_a_real_id_is_still_recognised() -> None:
 
 @pytest.mark.parametrize("value", UNDECODABLE_VALUES)
 def test_a_stream_value_the_page_cannot_decode_fails_the_stream(
-    window: RecordingWindow, value: Any
+    window: RecordingWindow, value: object
 ) -> None:
     """A frame the page cannot parse would be lost in silence.
 
@@ -219,7 +224,7 @@ def test_a_stream_value_the_page_cannot_decode_fails_the_stream(
     frames = window.frames()
     assert len(frames) == 1
     assert frames[0]["event"] == "error"
-    assert "not JSON-serialisable" in frames[0]["data"]
+    assert "not JSON-serialisable" in str(frames[0]["data"])
     assert hub.topics() == []
     assert hub.subscription_count() == 0
 
@@ -245,11 +250,11 @@ def test_a_stream_that_raises_a_base_exception_still_sends_one_terminal_frame(
     bridge = Bridge(SubscriptionHub(window))
 
     @bridge.stream
-    def aborts(payload: Any = None):
+    def aborts(payload: object = None) -> Iterator[int]:
         yield 1
         raise SystemExit("shutting down")
 
-    descriptor = bridge.aborts()
+    descriptor = cast("Descriptor", bridge.aborts())
     bridge.sub_ready(descriptor[SUB_ID_KEY])
 
     terminal = [{"event": "error", "data": "SystemExit: shutting down"}]
@@ -266,7 +271,7 @@ def test_a_generator_finally_runs_on_the_pump_thread_when_the_consumer_cancels(
     cleaned: list[str] = []
 
     @bridge.stream
-    def forever(payload: Any = None):
+    def forever(payload: object = None) -> Iterator[int]:
         try:
             value = 0
             while True:
@@ -276,7 +281,7 @@ def test_a_generator_finally_runs_on_the_pump_thread_when_the_consumer_cancels(
         finally:
             cleaned.append("done")
 
-    descriptor = bridge.forever()
+    descriptor = cast("Descriptor", bridge.forever())
     sub_id = descriptor[SUB_ID_KEY]
     bridge.sub_ready(sub_id)
     assert wait_for(lambda: len(window.frames()) > 2)
@@ -294,14 +299,14 @@ def test_a_failing_generator_also_runs_its_finally(window: RecordingWindow) -> N
     cleaned: list[str] = []
 
     @bridge.stream
-    def broken(payload: Any = None):
+    def broken(payload: object = None) -> Iterator[int]:
         try:
             yield 1
             raise RuntimeError("boom")
         finally:
             cleaned.append("done")
 
-    descriptor = bridge.broken()
+    descriptor = cast("Descriptor", bridge.broken())
     bridge.sub_ready(descriptor[SUB_ID_KEY])
 
     assert wait_for(lambda: window.frames()[-1:] == [{"event": "error", "data": "boom"}])
@@ -363,7 +368,8 @@ def test_pushing_the_same_value_twice_writes_once() -> None:
     fake window records every assignment, so this is checked against the real
     pywebview State, exactly like the frame-deduplication test.
     """
-    webview = pytest.importorskip("webview")
+    pytest.importorskip("webview")
+    from webview.state import State
 
     class Events:
         class loaded:
@@ -380,7 +386,7 @@ def test_pushing_the_same_value_twice_writes_once() -> None:
             self.scripts.append(script)
 
     js_window = JsWindow()
-    hub = SubscriptionHub(type("W", (), {"state": webview.state.State(js_window)})())
+    hub = SubscriptionHub(type("W", (), {"state": State(js_window)})())
 
     assert hub.push("counter", 5) is True
     assert hub.push("counter", 5) is True
@@ -407,7 +413,7 @@ class GatedWindow:
             object.__setattr__(self, "_owner", owner)
             object.__setattr__(self, "assignments", [])
 
-        def __setattr__(self, key: str, value: Any) -> None:
+        def __setattr__(self, key: str, value: object) -> None:
             owner = object.__getattribute__(self, "_owner")
             with owner._gate:
                 block = not owner._blocked
@@ -418,11 +424,10 @@ class GatedWindow:
             object.__getattribute__(self, "assignments").append((key, value))
             object.__setattr__(self, key, value)
 
-    def envelopes(self) -> list[dict[str, Any]]:
+    def envelopes(self) -> list[Envelope]:
+        recorded = object.__getattribute__(self.state, "assignments")
         return [
-            value
-            for key, value in object.__getattribute__(self.state, "assignments")
-            if key == FRAME_STATE_KEY
+            cast("Envelope", value) for key, value in recorded if key == FRAME_STATE_KEY
         ]
 
 
@@ -452,7 +457,7 @@ def test_a_second_publisher_cannot_overtake_a_frame_being_written() -> None:
 
     envelopes = window.envelopes()
     assert [envelope["seq"] for envelope in envelopes] == [1, 2]
-    assert [envelope["frame"]["data"] for envelope in envelopes] == ["first", "second"]
+    assert [envelope_frame(envelope)["data"] for envelope in envelopes] == ["first", "second"]
 
 
 def test_frames_reach_the_window_in_sequence_order_under_concurrent_publishers(
@@ -479,9 +484,9 @@ def test_frames_reach_the_window_in_sequence_order_under_concurrent_publishers(
     assert [envelope["seq"] for envelope in envelopes] == list(range(1, 2 * per_thread + 1))
     for tag in ("a", "b"):
         values = [
-            envelope["frame"]["data"]
+            envelope_frame(envelope)["data"]
             for envelope in envelopes
-            if str(envelope["frame"]["data"]).startswith(f"{tag}-")
+            if str(envelope_frame(envelope)["data"]).startswith(f"{tag}-")
         ]
         assert values == [f"{tag}-{index}" for index in range(per_thread)]
 
@@ -516,7 +521,7 @@ def test_a_closing_subscription_is_forgotten_after_attach_flushes_it(
 
 @pytest.mark.parametrize("bad_id", [None, 7, ["a"], {"id": "a"}])
 def test_a_malformed_subscription_id_is_answered_not_raised(
-    hub: SubscriptionHub, bad_id: Any
+    hub: SubscriptionHub, bad_id: object
 ) -> None:
     """The id comes from the page: it can be anything, including unhashable."""
     assert hub.mark_ready(bad_id) == {"ready": False, "reason": "invalid-id"}
