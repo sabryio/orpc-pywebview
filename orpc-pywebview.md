@@ -561,8 +561,9 @@ core to `@orpc/client` and to pywebview's `window`.
 2. **Regular call:** `resolveMethodName(path, api, resolveMethod)` maps the procedure path to a bridge method
    (the dotted path first, else the last segment), then `callMethod` awaits `api[method](input)`. `undefined`
    input means "no input" and the argument is left out; `null` is a value the caller chose to send and is
-   passed through. A missing method throws `BridgeMethodError`; a timeout or an abort throws
-   `BridgeTimeoutError`.
+   passed through. A missing method throws `BridgeMethodError`; a timeout throws `BridgeTimeoutError` and an
+   abort throws `BridgeAbortError` (a subclass, so a handler for the timeout still catches it). An already
+   aborted signal is rejected before the API lookup starts.
 3. **Streaming call:** if the result is `{ "$orpc": "subscription", "id": "<id>" }`, the link calls
    `createFrameSource({...})` and wraps it in `AsyncIteratorClass(() => source.next(), () => source.close())`.
    That namespaced descriptor is the **only** accepted shape. Any other shape that reaches for the same
@@ -572,11 +573,14 @@ core to `@orpc/client` and to pywebview's `window`.
 4. **Frame routing:** `createFrameSource` subscribes with `onStateChange(frameStateKey, ...)` and ignores
    envelopes whose `id` is not its own; `{ id, seq, frame }` envelopes pushed by the hub reach the iterator
    that owns the id.
-5. **Handshake:** right after installing its handler it calls `api[readyMethod](id)`. An ack of
+5. **Handshake:** right after installing its handler — and after `awaitState()` resolved, so the state
+   channel is listening — it calls `api[readyMethod](id)`. An ack of
    `{ ready: false, reason }` ends the iterator with an error, and so does a bridge that has no such method —
    staying quiet would leave `next()` pending forever.
 6. **Cancellation:** when the iterator's `return()` or the `AbortSignal` fires, the link calls
-   `api[cancelMethod](id)` so Python stops producing frames.
+   `api[cancelMethod](id)` so Python stops producing frames. Giving up for any other reason (buffer
+   overflow, readiness timeout, a frame it cannot parse) cancels too, because Python would otherwise keep
+   writing into a subscription nobody reads.
 
 **Options** — `LinkOptions` is defined in `rpc/pywebview-core.ts` and re-exported from `rpc/link.ts`. Every
 name, the state key, the subscription marker and the timeouts are options; nothing is hard-coded in the
@@ -598,6 +602,7 @@ whatever you pass.
 | `retry`                 | `RetryPolicy \| false`            | `{ attempts: 2, delayMs: 100 }`  | retry a call made before pywebview injected the API (`attempts` = extra attempts; `false` = one attempt, no retry) |
 | `maxBufferedFrames`     | `number`                          | `1024`                           | buffered frames allowed for a slow consumer before the stream errors                          |
 | `onFrameGap`            | `(gap: FrameGap) => void`         | `console.warn`                   | called when the sequence numbers of a stream skip a frame                                     |
+| `awaitState`            | `() => Promise<void>`             | `stateChannelReady`              | the handshake waits for this, so no frame is flushed before the channel is listening           |
 
 `FrameGap` is `{ streamId: string; expected: number; received: number }`.
 
@@ -616,10 +621,12 @@ const client = createORPCClient(link);
 ```
 
 Other guarantees `createFrameSource` gives the link: the state listener and the abort listener are released
-on close, an already-aborted signal closes the stream immediately, a slow consumer gets a bounded buffer
-rather than unbounded memory, and a gap in `seq` is reported instead of silently losing a frame. Buffered
-values are delivered **before** an error is thrown, so a stream that failed halfway still yields what it
-produced.
+on close (and `close()` is idempotent), an already-aborted signal closes the stream immediately, a slow
+consumer gets a bounded buffer rather than unbounded memory (`maxBufferedFrames: 0` means unbounded, like the
+timeouts), a gap in `seq` is reported instead of silently losing a frame while a repeated number is dropped
+as a duplicate, a frame it cannot understand ends the stream with `BridgeProtocolError`, concurrent `next()`
+calls all settle, and every way of giving up on a stream also calls `sub_cancel`. Buffered values are
+delivered **before** an error is thrown, so a stream that failed halfway still yields what it produced.
 
 ### 2.4 `rpc/contract.ts` — procedure definitions
 
@@ -987,6 +994,53 @@ two topics, not one.
 
 ---
 
+### Edge cases and how each one is handled
+
+The transport is small, so its edge cases are worth naming. Everything below is
+covered by a test in `tests/test_orpc_edge_cases.py` or
+`frontend/tests/pywebview-core.test.ts`.
+
+| Case | What happens |
+| --- | --- |
+| `undefined` input | Not sent at all: `api[method]()`, so a Python procedure's `payload` defaults to `None`. |
+| `null` input | A value the caller chose to send: passed through as `None`. |
+| Input the page cannot serialise | pywebview's own serialiser decides the wire (`NaN` → `null`, a cycle → the string `"[Circular Reference]"`, a function → dropped). The link does not second-guess it. |
+| Output the page cannot decode | Refused where it is produced: a stream value becomes an `error` frame, a procedure result raises `TypeError`. `NaN`/`Infinity` would otherwise hang the call for ever. |
+| `ValueError` from `validate()` | Reaches the page as a rejected promise whose `name` is `ValueError` and `message` is the text. |
+| Any other `Exception` | Same path, with its own class name. |
+| `BaseException` (`SystemExit`, `KeyboardInterrupt`) | Turned into a `RuntimeError` (procedure) or an `error` frame (stream). pywebview's bridge catches `Exception` only, so an uncaught one would leave the call unanswered or the stream open for ever. |
+| `window.pywebview.api` missing | `resolveApi` retries per `retry` (2 attempts, 100 ms apart) and then throws `BridgeNotReadyError`. |
+| `window.pywebview.api` replaced (reload) | Each call resolves the API again; a stream in flight keeps the object it started with and ends on the next failed frame. |
+| Unknown method name | `BridgeMethodError` before anything is sent. |
+| Name starting with `_` | `BridgeMethodError` that says pywebview never exposes such names; `Bridge.register` refuses it at registration time instead. |
+| Nested router (`["posts","list"]`) | Resolves to the dotted method `posts.list` when it exists, else to the last segment. Two routers that both end in `list` need an explicit `resolveMethod`. |
+| Abort before the call | Rejected with `BridgeAbortError` (a `BridgeTimeoutError`) and the method is never invoked. |
+| Abort during the call | Rejected the same way; the abort listener is removed. |
+| Abort after the call | No-op: the listener is already gone. |
+| `callTimeoutMs: 0` | Waits for ever, by design. |
+| A call that times out | The promise rejects; Python keeps working (pywebview cannot cancel a running call). `Promise.race` keeps the late rejection handled, so it is never reported twice. |
+| Descriptor with no `id`, a non-string `id`, an empty `id`, a wrong `$orpc` value, or the removed `{"__sub__": ...}` marker | `BridgeProtocolError` naming the accepted shape. An empty id would route no frame, so it is refused too. |
+| Two live streams with the same id | Out of contract: the id is minted per call. Both sources receive the frames, and a `sub_cancel` from either one stops production for both. Mint one id per call. |
+| Readiness for an unknown or dropped id | `{"ready": false, "reason": "unknown-subscription"}`; the link ends the iterator with an error instead of waiting. |
+| A frame with no `event`, or an unknown `event` | `BridgeProtocolError` and `sub_cancel`: the two sides disagree about the protocol, so the stream ends loudly. |
+| Frames in `seq` order | Guaranteed per subscription: the number is assigned under the lock that writes the frame. A gap is reported through `onFrameGap` and still delivered; a repeated number is dropped as a duplicate. |
+| Identical consecutive payloads | Both delivered: `seq` makes every envelope differ, so pywebview's equal-value skip never applies. |
+| Cancel before readiness | The generator never runs; the hub drops the subscription and `wait_ready` returns `False`. |
+| Cancel while producing | The worker stops before its next frame; no terminal frame is sent, because nobody is left to receive it. |
+| Cancel after the terminal frame | No-op. |
+| Window rejects the state write | The subscription is dropped and logged; there is no channel left to report through. |
+| Slow consumer | Bounded buffer on both sides (`maxBufferedFrames` in JS, `max_pending` in Python). The JS side also calls `sub_cancel` when it overflows, so the producer stops instead of writing into nothing. |
+| Consumer that never arrives | The link's `streamReadyTimeoutMs` ends the iterator with `BridgeTimeoutError` and cancels; Python's `ready_timeout` drops the subscription. |
+| Many concurrent streams | One state listener per stream, routed by id; nothing is shared but the channel. |
+| Page reload mid-stream | Nothing on the Python side can see it (see the limitations below). The frames are written into a page with no listener, so close the iterator on `pagehide`/`beforeunload`. |
+| Same state value written twice | Not delivered again: pywebview skips a write equal to the current value. Read the current value with `readState()` instead. |
+| Another state key on the same channel | Independent; only `orpc_frame` is reserved, and `hub.push` refuses it. |
+| State injected after the link is created | The readiness handshake waits for `stateChannelReady()`, so no frame is flushed before the channel is listening. |
+| Listener leaks | `close()` removes the state listener and the abort listener; `onStateChange`'s unsubscribe is idempotent; the state module keeps one pending `pywebviewready` listener however many callers ask. |
+| `attach_window` twice | The second call only flushes frames still queued; no frame is written twice. |
+| `push_state` that fails or cannot encode | Returns `False` and logs; it never raises into a worker. |
+| Subscription leaks | Every path drops the subscription: terminal frame, cancel, undeliverable write, queue overflow, readiness timeout, and a generator that raises anything at all. `subscription_count()` is the leak check. |
+
 ## Limitations worth knowing
 
 - **The JS API is trusted.** Everything exposed through `window.pywebview.api` runs with the app's full
@@ -997,6 +1051,13 @@ two topics, not one.
   the subscription is dropped and the JS side sees the stream stop; there is no channel left to report it
   through. A consumer that never confirms readiness is dropped the same way, and the link turns that into a
   clear timeout error instead of an iterator that waits forever.
+- **A page reload is invisible to Python.** pywebview reports no reload event, and the hub's state writes keep
+  succeeding into the new page, so a stream that was running keeps producing and stays registered until the
+  consumer cancels it. The consumer is the only side that knows: close the iterator (or abort its signal) on
+  `pagehide`/`beforeunload`. A stream that never confirms readiness is bounded instead, by `ready_timeout`
+  and `max_pending`.
+- **JSON numbers are doubles in the page.** An integer larger than 2^53 (a big Fibonacci result, an id from a
+  Python `int`) arrives rounded. Send big integers as strings if the exact value matters.
 - **`callTimeoutMs: 0` (the default) waits forever.** pywebview cannot cancel a running Python call, so the
   promise simply rejects on timeout or abort; the Python side keeps working.
 - **`retry` only covers API injection.** It retries while `window.pywebview.api` is missing. It does not
@@ -1015,7 +1076,9 @@ two topics, not one.
 | ---------------------------------- | -------------------------------------------------------------------------- |
 | `tests/test_orpc_bridge.py`        | `SubscriptionHub`, `Bridge`, queueing, handshake, cancellation, bounds      |
 | `tests/test_orpc_protocol.py`      | descriptors, envelopes, `push_state`, request validation, the clock push    |
-| `frontend/tests/pywebview-core.test.ts` | `resolveMethodName`, `resolveApi`, `callMethod`, `createFrameSource`, gaps, timeouts, buffer bounds |
+| `tests/test_orpc_edge_cases.py`    | every edge case in the table above: undecodable values, `BaseException`, ordering, malformed ids, leaks |
+| `frontend/tests/pywebview-core.test.ts` | `resolveMethodName`, `resolveApi`, `callMethod`, `createFrameSource`, gaps, timeouts, buffer bounds, malformed frames, concurrent `next()` |
+| `frontend/tests/pywebview-state.test.ts` | one shared state listener, per-key routing, idempotent unsubscribe, channel readiness |
 
 Run them with `task test` (pytest + `bun run test`), or directly: `python -m pytest tests/` and
 `node --test frontend/tests/*.test.ts`.
