@@ -117,7 +117,7 @@ const get_rust_info = oc.output(RustInfoOutput);
 
 /** Live counter value, yielded once for every backend increment.
  *
- * Python returns {"__sub__": id}; the link converts it into an
+ * Python returns {"$orpc": "subscription", "id"}; the link converts it into an
  * AsyncIterator<number>. The current counter is replayed as the first
  * frame after readiness; later frames are published by CounterBroadcaster
  * each time increment_counter() advances the backend counter.

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from orpc_bridge import SUB_DESCRIPTOR, SUB_ID_KEY, SubscriptionHub, push_state
 from src.domain.models.requests import (
     AnalyzeTextRequest,
     FibonacciRequest,
@@ -13,7 +14,6 @@ from src.domain.models.requests import (
     validate,
 )
 from src.presentation.event_push import SERVER_TIME_KEY, ClockPusher
-from src.presentation.orpc_bridge import SubscriptionHub, push_state
 
 
 class RecordingState:
@@ -44,21 +44,24 @@ def hub() -> SubscriptionHub:
 
 def test_open_returns_descriptor_and_tracks_topic(hub: SubscriptionHub) -> None:
     descriptor = hub.open(topic="count-1")
-    assert descriptor == {"__sub__": descriptor["__sub__"]}
+    assert descriptor == {SUB_DESCRIPTOR: "subscription", SUB_ID_KEY: descriptor[SUB_ID_KEY]}
     assert hub.topics() == ["count-1"]
-    hub.cancel(descriptor["__sub__"])
+    hub.cancel(descriptor[SUB_ID_KEY])
     assert hub.topics() == []
 
 
 def test_publish_writes_frame_envelope_for_topic(hub: SubscriptionHub) -> None:
     descriptor = hub.open(topic="count-2")
+    # Frames are held until the link confirms its handler is installed.
+    hub.mark_ready(descriptor[SUB_ID_KEY])
     hub.publish("count-2", {"kind": "tick", "value": 1, "total": 3})
 
     state = hub.window.state.assignments
     assert len(state) == 1
     key, envelope = state[0]
     assert key == "orpc_frame"
-    assert envelope["id"] == descriptor["__sub__"]
+    assert envelope["id"] == descriptor[SUB_ID_KEY]
+    assert envelope["seq"] == 1
     assert envelope["frame"] == {
         "event": "message",
         "data": {"kind": "tick", "value": 1, "total": 3},
@@ -69,7 +72,7 @@ def test_close_drops_subscription_after_final_frame(hub: SubscriptionHub) -> Non
     descriptor = hub.open(topic="count-3")
     hub.close("count-3")
     assert hub.topics() == []
-    assert hub.cancel(descriptor["__sub__"]) == {"cancelled": True}
+    assert hub.cancel(descriptor[SUB_ID_KEY]) == {"cancelled": True}
 
 
 def test_push_state_records_assignment() -> None:
@@ -87,13 +90,13 @@ def test_wait_ready_blocks_until_mark_ready(hub: SubscriptionHub) -> None:
     # Nothing has confirmed readiness yet — a short timeout must give up.
     assert hub.wait_ready("count-ready", timeout=0.05) is False
 
-    hub.mark_ready(descriptor["__sub__"])
+    hub.mark_ready(descriptor[SUB_ID_KEY])
     assert hub.wait_ready("count-ready", timeout=0.05) is True
 
 
 def test_wait_ready_returns_false_after_cancel(hub: SubscriptionHub) -> None:
     descriptor = hub.open(topic="count-cancel")
-    hub.cancel(descriptor["__sub__"])
+    hub.cancel(descriptor[SUB_ID_KEY])
     assert hub.wait_ready("count-cancel", timeout=0.05) is False
 
 

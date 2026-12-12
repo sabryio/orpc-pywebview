@@ -20,10 +20,10 @@ from pathlib import Path
 
 import webview
 
+from orpc_bridge import SubscriptionHub
 from src.infrastructure.container import DependencyContainer
 from src.infrastructure.ui import create_tray_icon
 from src.presentation import Api
-from src.presentation.orpc_bridge import SubscriptionHub
 
 
 def main():

@@ -4,9 +4,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from orpc_bridge import SUB_DESCRIPTOR, SUB_ID_KEY, SubscriptionHub
 from src.infrastructure.container import DependencyContainer
 from src.presentation import Api
-from src.presentation.orpc_bridge import SubscriptionHub
 from tests.conftest import RUST_AVAILABLE
 
 
@@ -254,15 +254,15 @@ class TestApiShowNotification:
 
 class TestApiSubscriptionHandshake:
     def test_sub_ready_marks_subscription(self, api):
-        descriptor = api._hub.open(topic="count-1")
-        assert api.sub_ready(descriptor["__sub__"]) == {"ready": True}
-        assert api._hub.topics() == ["count-1"]
-        assert api._hub.wait_ready("count-1", timeout=0.05) is True
+        descriptor = api.hub.open(topic="count-1")
+        assert api.sub_ready(descriptor[SUB_ID_KEY]) == {"ready": True}
+        assert api.hub.topics() == ["count-1"]
+        assert api.hub.wait_ready("count-1", timeout=0.05) is True
 
     def test_sub_cancel_drops_subscription(self, api):
-        descriptor = api._hub.open(topic="count-2")
-        assert api.sub_cancel(descriptor["__sub__"]) == {"cancelled": True}
-        assert api._hub.topics() == []
+        descriptor = api.hub.open(topic="count-2")
+        assert api.sub_cancel(descriptor[SUB_ID_KEY]) == {"cancelled": True}
+        assert api.hub.topics() == []
 
     def test_attach_window_wires_hub(self, container):
         hub = SubscriptionHub()
@@ -290,6 +290,27 @@ class TestApiSubscriptionHandshake:
         finally:
             api._clock.stop()
 
+    def test_attach_window_twice_keeps_one_clock_thread(self, container):
+        """A second attach (a re-created window) must not leave the first clock
+        pushing to the window it replaced."""
+        hub = SubscriptionHub()
+        api = Api(container, hub)
+
+        class FakeWindow:
+            class state:
+                pass
+
+        api.attach_window(FakeWindow())
+        first = api._clock._thread
+        api.attach_window(FakeWindow())
+        second = api._clock._thread
+        try:
+            assert first is not second
+            assert first is not None and not first.is_alive()
+            assert second is not None and second.is_alive()
+        finally:
+            api._clock.stop()
+
 
 # ---------------------------------------------------------------------------
 # Counter stream endpoint
@@ -299,8 +320,8 @@ class TestApiSubscriptionHandshake:
 class TestApiWatchCounter:
     def test_returns_subscription_descriptor(self, api):
         descriptor = api.watch_counter()
-        assert list(descriptor) == ["__sub__"]
-        assert isinstance(descriptor["__sub__"], str)
+        assert list(descriptor) == [SUB_DESCRIPTOR, SUB_ID_KEY]
+        assert isinstance(descriptor[SUB_ID_KEY], str)
 
     def _frames_for(self, hub, sub_id: str) -> list[dict]:
         return [
@@ -321,13 +342,13 @@ class TestApiWatchCounter:
 
         current = api.get_message()["count"]
         descriptor = api.watch_counter()
-        api.sub_ready(descriptor["__sub__"])
+        api.sub_ready(descriptor[SUB_ID_KEY])
 
         deadline = _time.monotonic() + 2.0
-        frames = self._frames_for(hub, descriptor["__sub__"])
+        frames = self._frames_for(hub, descriptor[SUB_ID_KEY])
         while _time.monotonic() < deadline and not frames:
             _time.sleep(0.05)
-            frames = self._frames_for(hub, descriptor["__sub__"])
+            frames = self._frames_for(hub, descriptor[SUB_ID_KEY])
 
         assert frames == [{"event": "message", "data": current}]
 
@@ -340,10 +361,10 @@ class TestApiWatchCounter:
         api.attach_window(hub.window)
 
         descriptor = api.watch_counter()
-        api.sub_ready(descriptor["__sub__"])
+        api.sub_ready(descriptor[SUB_ID_KEY])
         result = api.increment_counter()
 
-        frames = self._frames_for(hub, descriptor["__sub__"])
+        frames = self._frames_for(hub, descriptor[SUB_ID_KEY])
         assert {"event": "message", "data": result["count"]} in frames
 
     def test_cancelled_subscription_is_not_broadcast_to(self, container):
@@ -355,8 +376,8 @@ class TestApiWatchCounter:
         api.attach_window(hub.window)
 
         descriptor = api.watch_counter()
-        api.sub_ready(descriptor["__sub__"])
-        api.sub_cancel(descriptor["__sub__"])
+        api.sub_ready(descriptor[SUB_ID_KEY])
+        api.sub_cancel(descriptor[SUB_ID_KEY])
         api.increment_counter()
 
         counter_frames = [

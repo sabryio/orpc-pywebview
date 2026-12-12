@@ -2,7 +2,7 @@
 
 This module is the single place that knows how domain events map to outgoing
 subscription frames. api.py calls these helpers; it never calls hub.publish
-or push_state directly.
+or push directly.
 
 Separating concerns:
   api.py         — receives JS calls, validates inputs, coordinates work
@@ -12,12 +12,15 @@ Separating concerns:
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from .orpc_bridge import SubscriptionHub, push_state
+from orpc_bridge import SubscriptionHub
+
+logger = logging.getLogger(__name__)
 
 # ─── State key registry ───────────────────────────────────────────────────────
 
@@ -72,13 +75,17 @@ class CounterBroadcaster:
         """Publishes the current counter value once the link is ready.
 
         Returns silently when the subscription is cancelled or readiness
-        never arrives — nothing to replay to in that case.
+        never arrives — nothing to replay to in that case. A reader failure
+        is reported to the consumer as an error frame: staying quiet would
+        leave the JavaScript iterator waiting for a frame forever.
         """
         if not self._hub.wait_ready(topic):
             return
         try:
             current = self._count_reader()
-        except Exception:
+        except Exception as exc:
+            logger.exception("Counter replay failed for topic %s", topic)
+            self._hub.fail(topic, str(exc) or type(exc).__name__)
             return
         self._hub.publish(topic, current)
 
@@ -90,8 +97,7 @@ class ClockPusher:
     """Pushes the current UTC time to window.state.server_time every second.
 
     Non-RPC push: no subscription, no iterator — just a raw state assignment
-    via push_state(). The React app subscribes with
-    onStateChange(SERVER_TIME_KEY).
+    via the hub. The React app subscribes with onStateChange(SERVER_TIME_KEY).
     """
 
     def __init__(self, hub: SubscriptionHub) -> None:
@@ -100,19 +106,23 @@ class ClockPusher:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        """Start the background clock thread. Call after the window is attached."""
+        """Start the background clock thread. Call after the window is attached.
+
+        Idempotent: a second call stops the previous thread first, so repeated
+        attach_window() calls cannot leave two clocks pushing to two windows.
+        """
+        self.stop()
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="orpc-clock", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         """Stop the clock thread gracefully."""
         self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
 
     def _loop(self) -> None:
         while not self._stop.wait(1.0):
-            push_state(
-                self._hub.window,
-                SERVER_TIME_KEY,
-                datetime.now(UTC).strftime("%H:%M:%S UTC"),
-            )
+            self._hub.push(SERVER_TIME_KEY, datetime.now(UTC).strftime("%H:%M:%S UTC"))

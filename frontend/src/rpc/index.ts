@@ -18,6 +18,15 @@ import { contract } from "./contract";
 import { PywebviewLink } from "./link";
 
 export { contract } from "./contract";
+// The transport is reusable: another app can build its own client with
+// `createORPCClient(new PywebviewLink({...}))` and its own contract.
+export { PywebviewLink } from "./link";
+export type { LinkOptions } from "./link";
+export {
+  BridgeMethodError,
+  BridgeNotReadyError,
+  BridgeTimeoutError,
+} from "./pywebview-core";
 
 export const client: RouterContractClient<typeof contract> = createORPCClient(
   new PywebviewLink(),

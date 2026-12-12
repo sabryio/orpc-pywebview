@@ -5,9 +5,15 @@ The React frontend calls this class through the oRPC-over-pywebview protocol
 methods 1:1 via the PywebviewLink. Input procedures receive the procedure
 input as a single dict validated against the pydantic request models in
 src/domain/models/requests.py; zero-input procedures take no argument at all.
+
+The transport itself (subscriptions, readiness, cancellation, state pushes)
+lives in the reusable `orpc_bridge` package; this class only adds the app's
+own procedures on top of it.
 """
 
 import webview
+
+from orpc_bridge import Bridge, SubscriptionHub
 
 from ..application.services import (
     MathService,
@@ -25,21 +31,20 @@ from ..domain.models.requests import (
 )
 from ..infrastructure.container import DependencyContainer
 from .event_push import ClockPusher, CounterBroadcaster
-from .orpc_bridge import SubscriptionHub
 
 
-class Api:
+class Api(Bridge):
     """Backend API exposed to the React frontend via pywebview."""
 
-    def __init__(self, container: DependencyContainer, hub: SubscriptionHub):
+    def __init__(self, container: DependencyContainer, hub: SubscriptionHub | None = None):
         """Initialize API with dependency injection.
 
         Args:
             container: Dependency injection container
             hub: SubscriptionHub for oRPC streaming procedures and state pushes
         """
+        super().__init__(hub)
         self._container = container
-        self._hub = hub
         self._message_service = MessageService(
             container.get_counter_repository(), container.get_backend_type()
         )
@@ -51,9 +56,9 @@ class Api:
         )
         self._system_service = SystemService(container.get_system_info_provider())
         self._counter_stream = CounterBroadcaster(
-            hub, lambda: self._message_service.current_count()
+            self.hub, lambda: self._message_service.current_count()
         )
-        self._clock = ClockPusher(hub)
+        self._clock = ClockPusher(self.hub)
         self._window: webview.Window | None = None
         self.tray = None
 
@@ -64,7 +69,7 @@ class Api:
         Call once after webview.create_window(js_api=self).
         """
         self._window = window
-        self._hub.attach(window)
+        super().attach_window(window)
         self._clock.start()
 
     def get_message(self) -> dict:
@@ -105,7 +110,7 @@ class Api:
     def watch_counter(self, payload: dict | None = None) -> dict:
         """Open a subscription streaming the counter value on every change.
 
-        Returns {"__sub__": id} — the JS link converts this into an
+        Returns {"$orpc": "subscription", "id": id} — the link converts this into an
         AsyncIterator<number>. The current counter value is replayed as the
         first frame once readiness is confirmed; a new frame is published by
         CounterBroadcaster on every increment_counter() call.
@@ -219,17 +224,3 @@ class Api:
             self._window.destroy()
         else:
             webview.windows[0].destroy()
-
-    # ── oRPC subscription handshake + cancellation ────────────────────────────
-
-    def sub_ready(self, sub_id: str) -> dict:
-        """Called by the JS link once its frame handler is installed.
-
-        Releases hub.wait_ready() so a streaming worker starts publishing
-        only after the stream consumer exists.
-        """
-        return self._hub.mark_ready(sub_id)
-
-    def sub_cancel(self, sub_id: str) -> dict:
-        """Called by the JS link when the iterator is closed or aborted."""
-        return self._hub.cancel(sub_id)

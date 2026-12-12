@@ -19,7 +19,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+packages = ["src", "orpc_bridge"]
 
 [tool.ty.environment]
 root = ["."]
@@ -31,13 +31,13 @@ pythonpath = ["."]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "orpc_bridge", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "C4", "PIE"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["src", "tests"]
+known-first-party = ["orpc_bridge", "src", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
 # main.py reconfigures stdout/stderr encodings before importing anything else.

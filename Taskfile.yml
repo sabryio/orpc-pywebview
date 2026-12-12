@@ -104,6 +104,15 @@ tasks:
     cmds:
       - echo "🧪 Running tests..."
       - uv run pytest tests/ -v
+      - task: test:frontend
+
+  test:frontend:
+    desc: Run the frontend unit tests (transport core)
+    dir: "{{.FRONTEND_DIR}}"
+    deps: [install:frontend]
+    cmds:
+      - echo "🧪 Running frontend tests..."
+      - bun run test
 
   test:rust:
     desc: Run Rust tests
