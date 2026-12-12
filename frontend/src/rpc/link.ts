@@ -112,11 +112,15 @@ function buildSubscription(
       case "error":
         errors.push(new Error(frame.data));
         closed = true;
+        // Python already dropped the subscription with this frame, so only the
+        // local state listener has to go; without this it leaks for good.
+        unsubscribe();
         wake();
         break;
       case "close":
         queue.push({ done: true, value: undefined });
         closed = true;
+        unsubscribe();
         wake();
         break;
     }
@@ -125,7 +129,9 @@ function buildSubscription(
   // Readiness handshake: tell Python the frame handler is installed so the
   // worker starts publishing only now. Without this, the first frame(s) can
   // be written to state before this subscription exists and get lost.
-  api[READY_METHOD]?.(id).catch(() => {
+  // Optional method: a bridge without sub_ready must not throw here, so the
+  // call is wrapped in Promise.resolve before .catch is attached.
+  void Promise.resolve(api[READY_METHOD]?.(id)).catch(() => {
     // ignore; best-effort — workers fall back to wait_ready timeout
   });
 
@@ -137,7 +143,7 @@ function buildSubscription(
     wake(); // unblock any suspended next() call
 
     // Tell Python to stop producing frames.
-    api[CANCEL_METHOD]?.(id).catch(() => {
+    void Promise.resolve(api[CANCEL_METHOD]?.(id)).catch(() => {
       // ignore; best-effort cleanup
     });
   };
