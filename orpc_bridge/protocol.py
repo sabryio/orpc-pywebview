@@ -14,10 +14,18 @@ when a state key is assigned a value equal to the one it already holds
 (`webview/state.py`, `_set_state_value`). A stream that yields the same payload
 twice in a row would therefore lose the second frame. Every envelope carries a
 monotonic sequence number, so two envelopes are never equal.
+
+Every value that crosses the bridge is checked with :func:`unserialisable_reason`
+first. pywebview serialises both directions with plain ``json.dumps``, which
+accepts ``NaN``/``Infinity`` and writes tokens ``JSON.parse`` rejects: a value
+like that does not fail where it is produced, it fails in the page, after the
+callback that would settle the promise has already been removed — the call hangs
+and the frame is lost. Refusing it here turns both into an ordinary error.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, Final
 
 #: Key in a procedure's return value that marks it as a subscription. Namespaced
@@ -68,9 +76,32 @@ def subscription_descriptor(sub_id: str) -> dict[str, Any]:
 
 
 def is_descriptor(value: Any) -> bool:
-    """True when a procedure result is a subscription descriptor."""
+    """True when a procedure result is a subscription descriptor.
+
+    The id must be a non-empty string: an empty id can never be matched by a
+    frame, so treating it as a descriptor would hand the consumer a stream that
+    waits for frames nobody can address.
+    """
     return (
         isinstance(value, dict)
         and value.get(SUB_DESCRIPTOR) == SUB_DESCRIPTOR_KIND
         and isinstance(value.get(SUB_ID_KEY), str)
+        and bool(value[SUB_ID_KEY].strip())
     )
+
+
+def unserialisable_reason(value: Any) -> str | None:
+    """Explains why ``value`` cannot cross the bridge, or None when it can.
+
+    pywebview encodes every payload with ``json.dumps`` and decodes it with
+    ``JSON.parse`` in the page. The two disagree about ``NaN`` and ``Infinity``:
+    ``json.dumps`` writes them, ``JSON.parse`` refuses them. Checking with
+    ``allow_nan=False`` rejects exactly the values the page cannot read, so a
+    bad payload is reported where it happens instead of disappearing on the far
+    side (a lost frame, or a call whose promise never settles).
+    """
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        return str(exc) or type(exc).__name__
+    return None

@@ -95,6 +95,49 @@ Failures that cannot be reported as a frame are logged and drop the
 subscription: a window that rejects every state write (the app is closing) has
 no channel left.
 
+## What the package refuses, and why
+
+pywebview encodes everything with `json.dumps` and the page decodes it with
+`JSON.parse`. Where the two disagree the failure lands on the far side, so the
+package checks first:
+
+* **Values the page cannot parse** (`NaN`, `Infinity`, bytes, a `datetime`, a
+  `set`, a cycle) are refused with `unserialisable_reason`. A stream value
+  becomes an `error` frame; a procedure result raises `TypeError`; a
+  `push_state` returns `False`. Without the check a `NaN` stream frame is
+  written, `JSON.parse` throws in the page, and the consumer sees nothing at
+  all; a `NaN` procedure result leaves the JavaScript promise unsettled for
+  ever, because the callback that would settle it was already consumed.
+* **`BaseException`** (`SystemExit`, `KeyboardInterrupt`). pywebview's bridge
+  catches `Exception` only, so anything else escapes the worker thread before
+  it answers: a call hangs, and a stream is left without a terminal frame while
+  the hub still believes it is open. A procedure turns it into a `RuntimeError`
+  the page can see; a stream ends with an `error` frame.
+* **Procedure names pywebview would hide.** `register()` refuses a name that
+  starts with an underscore (pywebview never exposes those), a name the
+  protocol owns (`sub_ready`, `sub_cancel`, `push`, ...), and a non-callable.
+* **A subscription id that is not a string.** `sub_ready` answers
+  `{"ready": false, "reason": "invalid-id"}` and `sub_cancel`
+  `{"cancelled": false, "reason": "invalid-id"}`, instead of raising inside a
+  bridge method the page called.
+
+## Ordering and cleanup guarantees
+
+* Frames reach the window in `seq` order per subscription. The sequence number
+  is assigned under the same per-subscription lock that performs the write, so
+  two workers publishing at once cannot deliver `seq` 2 before `seq` 1 — which
+  the link would report as a gap and hand the consumer out of order.
+* A stream ends with exactly one terminal frame, even when `close()` and
+  `fail()` race, and nothing is written after it.
+* A terminal frame published before the window exists is queued behind the data
+  frames, not dropped, so `attach()` can still deliver the whole stream.
+* A generator's `finally` blocks run on the pump thread before the subscription
+  is dropped, whether it finished, failed or was cancelled.
+* `hub.push()` refuses the frame key (`orpc_frame`): the hub owns it.
+* `SubscriptionHub.subscription_count()` counts what the hub still holds, which
+  is what a leak check needs (`topics()` hides a subscription that is only
+  waiting to flush its terminal frame).
+
 ## Tests
 
 `tests/test_orpc_bridge.py` in the repository root covers this package;

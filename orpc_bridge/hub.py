@@ -11,6 +11,11 @@ Delivery rules
   handler only after the procedure call returns, so anything written earlier
   is written to nobody. Queued frames are flushed in order when readiness
   arrives (``mark_ready``) or when the window is attached (``attach``).
+* Frames reach the window in ``seq`` order per subscription, even when several
+  worker threads publish to the same subscription at once. The sequence number
+  is assigned under the same per-subscription lock that performs the write, so
+  two threads can never deliver ``seq`` 2 before ``seq`` 1 (which the link
+  would report as a gap and hand the consumer out of order).
 * The queue is bounded (``max_pending``). A consumer that never shows up
   cannot grow the hub's memory without limit; the subscription is dropped with
   a warning instead.
@@ -18,11 +23,12 @@ Delivery rules
   Keeping it would leave a worker publishing forever into a dead window.
 * Terminal frames (``close``/``fail``) are delivered best-effort and drop the
   subscription immediately, so ``topics()`` never reports a dead stream.
+* A value the page could not decode is never written: it fails the stream
+  instead (see :func:`orpc_bridge.protocol.unserialisable_reason`).
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -37,6 +43,7 @@ from .protocol import (
     frame_error,
     frame_message,
     subscription_descriptor,
+    unserialisable_reason,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,16 +55,8 @@ DEFAULT_READY_TIMEOUT: Final = 10.0
 DEFAULT_MAX_PENDING: Final = 1024
 
 
-def push_state(window: Any, key: str, value: Any) -> bool:
-    """Assigns a top-level property on the window's shared state object.
-
-    pywebview serialises the value and delivers it to ``pywebview.state`` in
-    JavaScript, firing its ``change`` event. Safe to call from any thread.
-
-    Returns:
-        True when the assignment reached pywebview, False when there is no
-        window or the assignment failed. Failures are logged, never raised.
-    """
+def _write_state(window: Any, key: str, value: Any) -> bool:
+    """Assigns a top-level property on the window's shared state object."""
     if window is None:
         return False
     try:
@@ -66,6 +65,31 @@ def push_state(window: Any, key: str, value: Any) -> bool:
         logger.warning("Failed to set window.state.%s", key, exc_info=True)
         return False
     return True
+
+
+def push_state(window: Any, key: str, value: Any) -> bool:
+    """Assigns a top-level property on the window's shared state object.
+
+    pywebview serialises the value and delivers it to ``pywebview.state`` in
+    JavaScript, firing its ``change`` event. Safe to call from any thread.
+
+    Returns:
+        True when the assignment reached pywebview, False when there is no
+        window, the value cannot cross the bridge, or the assignment failed.
+        Failures are logged, never raised.
+
+    A value the page cannot decode (``NaN``, ``Infinity``, bytes, a datetime, a
+    set, a cycle) is refused before the write. pywebview would store it in the
+    Python-side state dict and hand the page JSON it cannot parse, which breaks
+    the state proxy for the rest of the page's life.
+    """
+    if window is None:
+        return False
+    reason = unserialisable_reason(value)
+    if reason is not None:
+        logger.warning("Refusing to write window.state.%s: %s", key, reason)
+        return False
+    return _write_state(window, key, value)
 
 
 @dataclass
@@ -80,14 +104,17 @@ class _Subscription:
     #: A terminal frame is queued but the consumer has not confirmed readiness
     #: yet, so the subscription is only waiting to be flushed.
     closing: bool = False
+    #: Serialises the frames of this subscription: taken before the registry
+    #: lock, so a frame's ``seq`` is assigned in the order it is written.
+    send_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class SubscriptionHub:
     """Tracks active stream subscriptions and pushes their frames.
 
     A hub may be used from any thread; the registry and the per-subscription
-    queues are guarded by a lock. State writes happen outside the lock so a
-    slow window never blocks a worker that is opening or closing a stream.
+    queues are guarded by a lock. State writes happen outside the registry lock
+    so a slow window never blocks a worker that is opening or closing a stream.
 
     ``_serializable = False`` keeps pywebview from walking into the hub when it
     enumerates the exposed API object — the hub is an internal collaborator,
@@ -121,18 +148,18 @@ class SubscriptionHub:
 
         Frames queued for already-ready subscriptions are flushed to the new
         window, so a hub created before the window existed still delivers.
+        Calling it twice is safe: the second call only flushes frames that are
+        still queued, so no frame is written twice.
         """
         with self._lock:
             self._window = window
-            flush = [
-                (sub, sub.pending)
-                for sub in self._subs.values()
-                if sub.ready.is_set() and sub.pending
-            ]
-            for sub, _ in flush:
-                sub.pending = []
-        for sub, pending in flush:
-            self._deliver_all(sub.sub_id, pending)
+            flush = [sub for sub in self._subs.values() if sub.ready.is_set() and sub.pending]
+        for sub in flush:
+            with sub.send_lock:
+                with self._lock:
+                    if self._window is not window:
+                        continue  # a newer attach() took over: it flushes
+                self._flush(sub, window)
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
@@ -155,30 +182,32 @@ class SubscriptionHub:
         The link calls this once its frame handler is installed. An unknown or
         already-dropped subscription is reported as not ready: acknowledging it
         would leave the JavaScript iterator waiting for frames nobody will send.
+        The same answer is given for an id that is not a string, so a bridge
+        method called with a malformed argument cannot raise instead of
+        answering.
         """
+        if not isinstance(sub_id, str):
+            return {"ready": False, "reason": "invalid-id"}
         with self._lock:
             sub = self._subs.get(sub_id)
             if sub is None:
                 return {"ready": False, "reason": "unknown-subscription"}
-            sub.ready.set()
-            pending = sub.pending
-            sub.pending = []
-            window = self._window
-            if window is not None and sub.closing:
-                # Its terminal frame is in `pending`: flush it, then forget it.
-                self._subs.pop(sub_id, None)
 
-        if window is None:
-            # No window to flush into yet; keep the frames for attach().
+        with sub.send_lock:
             with self._lock:
-                sub = self._subs.get(sub_id)
-                if sub is not None:
-                    sub.pending = pending + sub.pending
+                if self._subs.get(sub_id) is not sub:
+                    return {"ready": False, "reason": "unknown-subscription"}
+                sub.ready.set()
+                window = self._window
+                if window is not None and sub.closing:
+                    # Its terminal frame is in `pending`: flush it, then forget it.
+                    self._subs.pop(sub_id, None)
+            if window is None:
+                # No window to flush into yet; keep the frames for attach().
+                return {"ready": True}
+            if not self._flush(sub, window):
+                return {"ready": False, "reason": "window-unavailable"}
             return {"ready": True}
-
-        if not self._deliver_all(sub_id, pending):
-            return {"ready": False, "reason": "window-unavailable"}
-        return {"ready": True}
 
     def wait_ready(self, topic: str, timeout: float | None = None) -> bool:
         """Blocks until at least one subscription of the topic is ready.
@@ -212,8 +241,12 @@ class SubscriptionHub:
         """Drops one subscription. Expose as ``sub_cancel`` for the link.
 
         Releases any ``wait_ready`` waiter for the topic, so a cancelled stream
-        stops its worker instead of publishing into nothing.
+        stops its worker instead of publishing into nothing. Cancelling an
+        unknown id is a no-op that still reports success — the consumer's goal
+        (nothing is produced for that id any more) holds either way.
         """
+        if not isinstance(sub_id, str):
+            return {"cancelled": False, "reason": "invalid-id"}
         with self._lock:
             sub = self._subs.pop(sub_id, None)
         if sub is not None:
@@ -223,19 +256,29 @@ class SubscriptionHub:
     def is_active(self, sub_id: str) -> bool:
         """True while the subscription is still open and not already finishing."""
         with self._lock:
-            sub = self._subs.get(sub_id)
+            sub = self._subs.get(sub_id) if isinstance(sub_id, str) else None
             return sub is not None and not sub.closing
 
     def pending_frames(self, sub_id: str) -> int:
         """Number of frames queued for a subscription that is not ready yet."""
         with self._lock:
-            sub = self._subs.get(sub_id)
+            sub = self._subs.get(sub_id) if isinstance(sub_id, str) else None
             return 0 if sub is None else len(sub.pending)
 
     def topics(self) -> list[str]:
         """Returns the topics that currently have at least one open subscriber."""
         with self._lock:
             return sorted({sub.topic for sub in self._subs.values() if not sub.closing})
+
+    def subscription_count(self) -> int:
+        """Number of subscriptions still registered, including closing ones.
+
+        ``topics()`` hides a subscription that is only waiting to flush its
+        terminal frame; this counts everything the hub still holds, which is
+        what a leak check needs.
+        """
+        with self._lock:
+            return len(self._subs)
 
     # ── frame publishing ──────────────────────────────────────────────────────
 
@@ -247,10 +290,9 @@ class SubscriptionHub:
         trace. Such a value is reported to the consumer as an error frame
         instead, so a broken payload never looks like a silent stall.
         """
-        try:
-            json.dumps(data)
-        except (TypeError, ValueError) as exc:
-            self.fail(topic, f"stream value is not JSON-serialisable: {exc}")
+        reason = unserialisable_reason(data)
+        if reason is not None:
+            self.fail(topic, f"stream value is not JSON-serialisable: {reason}")
             return
         self._broadcast(topic, frame_message(data))
 
@@ -264,6 +306,12 @@ class SubscriptionHub:
 
     def push(self, key: str, value: Any) -> bool:
         """Writes any top-level state key (non-RPC push). See push_state()."""
+        if key == FRAME_STATE_KEY:
+            # The hub owns this key: a frame envelope has to look like one, and
+            # an app value written there would be routed to no subscription and
+            # could strand the frame the hub was about to send.
+            logger.warning("Refusing to push %r: the hub owns that state key", key)
+            return False
         return push_state(self._window, key, value)
 
     # ── internals ─────────────────────────────────────────────────────────────
@@ -279,24 +327,41 @@ class SubscriptionHub:
         """
         with self._lock:
             targets = [sub for sub in self._subs.values() if sub.topic == topic]
-            window = self._window
-            send: list[tuple[str, dict[str, Any]]] = []
+        for sub in targets:
+            self._send(sub, frame, final)
 
-            for sub in targets:
+    def _send(self, sub: _Subscription, frame: dict[str, Any], final: bool) -> None:
+        """Queues or writes one frame to one subscription.
+
+        The subscription's send lock is held across the sequence number, the
+        queue decision and the write, so the order frames are numbered in is
+        the order they reach the page. The registry lock is only held while
+        that decision is made, never during the write itself.
+        """
+        deliver = False
+        queue = False
+        env: dict[str, Any] | None = None
+        window: Any = None
+
+        with sub.send_lock:
+            with self._lock:
+                if self._subs.get(sub.sub_id) is not sub:
+                    return  # cancelled, finished or dropped while we waited
                 if final and sub.closing:
-                    continue  # a terminal frame is already queued for this stream
-                sub.seq += 1
-                env = envelope(sub.sub_id, sub.seq, frame)
-                if final and (sub.ready.is_set() or window is None):
+                    return  # a terminal frame is already queued for this stream
+                window = self._window
+                if final and (window is None or not sub.ready.is_set()):
+                    # Nowhere to write the ending yet: queue it behind the data
+                    # frames and let mark_ready()/attach() flush the lot. Dropping
+                    # it here would leave a consumer without a terminal frame.
+                    sub.closing = True
+                    queue = True
+                elif final:
                     self._subs.pop(sub.sub_id, None)
                     sub.ready.set()
-                    if window is not None:
-                        send.append((sub.sub_id, env))
-                elif final:
-                    sub.closing = True
-                    sub.pending.append(env)
+                    deliver = True
                 elif sub.ready.is_set() and window is not None:
-                    send.append((sub.sub_id, env))
+                    deliver = True
                 elif len(sub.pending) >= self._max_pending:
                     self._subs.pop(sub.sub_id, None)
                     sub.ready.set()
@@ -306,20 +371,39 @@ class SubscriptionHub:
                         sub.sub_id,
                         self._max_pending,
                     )
+                    return
                 else:
+                    queue = True
+
+                sub.seq += 1
+                env = envelope(sub.sub_id, sub.seq, frame)
+                if queue:
                     sub.pending.append(env)
 
-        for sub_id, env in send:
-            if not push_state(window, FRAME_STATE_KEY, env) and not final:
-                self._drop_undeliverable(sub_id)
+            if (
+                deliver
+                and env is not None
+                and not _write_state(window, FRAME_STATE_KEY, env)
+                and not final
+            ):
+                self._drop_undeliverable(sub.sub_id)
 
-    def _deliver_all(self, sub_id: str, envelopes: list[dict[str, Any]]) -> bool:
-        """Pushes queued envelopes in order; drops the subscription on failure."""
-        window = self._window
-        for env in envelopes:
-            if not push_state(window, FRAME_STATE_KEY, env):
-                self._drop_undeliverable(sub_id)
+    def _flush(self, sub: _Subscription, window: Any) -> bool:
+        """Writes a subscription's queued frames in order, then forgets it if
+        its terminal frame was among them.
+
+        The caller holds ``sub.send_lock``, so no frame published meanwhile can
+        overtake the queued ones.
+        """
+        with self._lock:
+            pending, sub.pending = sub.pending, []
+        for env in pending:
+            if not _write_state(window, FRAME_STATE_KEY, env):
+                self._drop_undeliverable(sub.sub_id)
                 return False
+        if sub.closing:
+            with self._lock:
+                self._subs.pop(sub.sub_id, None)
         return True
 
     def _drop_undeliverable(self, sub_id: str) -> None:

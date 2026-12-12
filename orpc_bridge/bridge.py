@@ -43,14 +43,30 @@ import threading
 import types
 import uuid
 from collections.abc import Callable, Iterator
-from typing import Any, TypeVar
+from typing import Any, Final, TypeVar
 
 from .hub import SubscriptionHub
-from .protocol import SUB_ID_KEY
+from .protocol import SUB_ID_KEY, unserialisable_reason
 
 logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+#: Names the protocol owns. Registering a procedure under one of them would
+#: replace the handler the link calls, so it is refused at registration time.
+RESERVED_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "attach_window",
+        "hub",
+        "names",
+        "procedure",
+        "push",
+        "register",
+        "stream",
+        "sub_cancel",
+        "sub_ready",
+    }
+)
 
 
 def _python_only(fn: F) -> F:
@@ -86,7 +102,24 @@ class Bridge:
 
         ``fn`` receives the procedure input (a dict, or None for a procedure
         called without input) and returns a JSON-serialisable value.
+
+        Raises:
+            ValueError: the name is empty, starts with an underscore (pywebview
+                never exposes such a method, so the call would fail in the page
+                instead of here), or is one the protocol owns.
+            TypeError: ``fn`` is not callable.
         """
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("procedure name must be a non-empty string")
+        if name.startswith("_"):
+            raise ValueError(
+                f"procedure name {name!r} starts with an underscore: pywebview never "
+                "exposes such methods, so the procedure could never be called."
+            )
+        if name in RESERVED_NAMES:
+            raise ValueError(f"procedure name {name!r} is reserved by the bridge protocol.")
+        if not callable(fn):
+            raise TypeError(f"procedure {name!r} must be callable, got {type(fn).__name__}")
         setattr(self, name, self._bind(name, fn))
         self._procedures[name] = fn
 
@@ -136,7 +169,32 @@ class Bridge:
         """
 
         def call(_self: Any, payload: Any = None) -> Any:
-            return fn(payload)
+            try:
+                result = fn(payload)
+            except Exception:
+                # pywebview reports these to the page as a rejected promise
+                # carrying the exception's type and message; passing them
+                # through untouched keeps that contract.
+                raise
+            except BaseException as exc:
+                # pywebview's bridge only catches Exception: a SystemExit or
+                # KeyboardInterrupt raised here would kill the worker thread
+                # before it answers, and the caller's promise would never
+                # settle. Report it as an ordinary failure instead.
+                logger.exception("Procedure %r raised %s", name, type(exc).__name__)
+                raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
+
+            # pywebview encodes the result with json.dumps and the page decodes
+            # it with JSON.parse. A value the page cannot parse (NaN, Infinity,
+            # bytes, a datetime, a set, a cycle) would leave the call hanging
+            # with no answer, because the callback that settles the promise is
+            # consumed before the parse happens. Fail loudly here instead.
+            reason = unserialisable_reason(result)
+            if reason is not None:
+                raise TypeError(
+                    f"procedure {name!r} returned a value the page cannot decode: {reason}"
+                )
+            return result
 
         call.__name__ = name
         return types.MethodType(call, self)
@@ -163,20 +221,46 @@ class Bridge:
         gen_fn: Callable[[Any], Iterator[Any]],
         payload: Any,
     ) -> None:
-        """Drains one generator into frames until it ends, fails or is cancelled."""
+        """Drains one generator into frames until it ends, fails or is cancelled.
+
+        Exactly one of three things happens: the generator is exhausted and a
+        ``close`` frame ends the stream, it raises and an ``error`` frame ends
+        it, or the consumer cancelled and nothing is sent (there is nobody left
+        to receive it). The generator's ``finally`` blocks always run, on this
+        thread, before the subscription is dropped.
+        """
         if not self.hub.wait_ready(topic):
             # The consumer never confirmed readiness (page reload, wrong method
             # name, an abandoned iterator): drop the subscription so it does not
             # linger, and never run the generator.
             self.hub.cancel(sub_id)
             return
+
+        generator: Any = None
         try:
-            for item in gen_fn(payload):
+            generator = gen_fn(payload)
+            for item in generator:
                 if not self.hub.is_active(sub_id):
-                    return
+                    return  # cancelled: no terminal frame, nobody to send it to
                 self.hub.publish(topic, item)
         except Exception as exc:
             logger.exception("Streaming procedure failed: %s", topic)
             self.hub.fail(topic, str(exc) or type(exc).__name__)
+        except BaseException as exc:
+            # KeyboardInterrupt/SystemExit would kill this thread without a
+            # terminal frame, leaving the consumer waiting forever for a stream
+            # the hub still believes is open.
+            logger.exception("Streaming procedure aborted: %s", topic)
+            self.hub.fail(topic, f"{type(exc).__name__}: {exc}".rstrip(": "))
         else:
             self.hub.close(topic)
+        finally:
+            # Deterministic cleanup: the consumer may already be gone, and the
+            # generator's `finally` blocks must still run on this thread rather
+            # than whenever the interpreter happens to collect it.
+            close = getattr(generator, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.exception("Streaming procedure failed while closing: %s", topic)
