@@ -7,6 +7,7 @@ Clean Architecture implementation:
 - Presentation Layer: API controllers (src/presentation)
 """
 
+import os
 import sys
 
 # Fix Unicode output on Windows (cp1252 can't encode emoji/checkmarks)
@@ -79,11 +80,15 @@ def main():
         return
 
     print("Starting webview...")
+    # DevTools and verbose webview logging are opt-in, so a packaged build does
+    # not ship them. `task dev` sets APP_DEBUG=1; `task run` and the built
+    # executable do not.
+    debug = os.environ.get("APP_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
     icon_path = Path(__file__).parent / "icon.ico"
     if icon_path.exists():
-        webview.start(debug=True, icon=str(icon_path))
+        webview.start(debug=debug, icon=str(icon_path))
     else:
-        webview.start(debug=True)
+        webview.start(debug=debug)
     print("Application closed.")
 
 

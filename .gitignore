@@ -13,6 +13,13 @@ hello-world.exe
 # Virtual environments
 .venv
 
+# Compiled Rust core (built by `task build:rust`). The built library is a build
+# artifact: it is not tracked, in any extension, and a fresh clone builds it.
+src/hello_core/_native.pyd
+src/hello_core/_native.so
+src/hello_core/lib_native.so
+src/hello_core/lib_native.dylib
+
 target
 node_modules
 .task

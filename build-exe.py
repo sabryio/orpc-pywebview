@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build standalone executable with PyInstaller."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,8 @@ def main() -> int:
         "--distpath",
         str(project_root),
         "--add-data",
-        f"{dist_dir};dist",
+        # PyInstaller splits --add-data on os.pathsep: ';' on Windows, ':' elsewhere.
+        f"{dist_dir}{os.pathsep}dist",
         "--collect-all",
         "webview",
         "--collect-all",

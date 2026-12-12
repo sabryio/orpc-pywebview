@@ -55,7 +55,7 @@ tasks:
       - src/**/*.rs
       - Cargo.toml
     generates:
-      - ../src/hello_core/_native.pyd
+      - ../src/hello_core/_native.*
 
   build:frontend:
     desc: Build React frontend
@@ -86,6 +86,8 @@ tasks:
   dev:
     desc: Build and run in development mode
     deps: [build]
+    env:
+      APP_DEBUG: "1"
     cmds:
       - echo "🎯 Starting application..."
       - uv run main.py
@@ -166,9 +168,9 @@ tasks:
     dir: "{{.RUST_DIR}}"
     cmds:
       - cargo clean
-      - cmd: Remove-Item -Path "../src/hello_core/_native.pyd" -Force -ErrorAction SilentlyContinue
+      - cmd: Remove-Item -Path "../src/hello_core/_native.pyd", "../src/hello_core/_native.so" -Force -ErrorAction SilentlyContinue
         platforms: [windows]
-      - cmd: rm -f ../src/hello_core/_native.pyd
+      - cmd: rm -f ../src/hello_core/_native.pyd ../src/hello_core/_native.so
         platforms: [linux, darwin]
 
   clean:frontend:
@@ -234,10 +236,10 @@ tasks:
       - cargo fmt
 
   format:frontend:
-    desc: Format frontend code
+    desc: Auto-fix frontend lint issues
     dir: "{{.FRONTEND_DIR}}"
     cmds:
-      - bun run format
+      - bun run lint:fix
     ignore_error: true
 
   info:
