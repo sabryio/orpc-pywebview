@@ -34,7 +34,7 @@ pywebview embeds a system WebView and exposes a Python class as `window.pywebvie
 my-app/
 ├── src/my_app/
 │   └── presentation/
-│       ├── orpc_bridge.py   ← copy once; never edit per-app
+│       ├── orpc_bridge/    ← copy the package once; never edit per-app
 │       ├── schemas.py       ← app wire shapes (pydantic)
 │       ├── bridge.py        ← app Bridge class (pywebview.api)
 │       ├── event_push.py    ← domain → wire mapping
@@ -55,9 +55,10 @@ Files marked **copy once** have zero app-domain knowledge and do not need editin
 
 ## Part 1 — Python side
 
-### 1.1 `orpc_bridge.py` — the reusable protocol module
+### 1.1 `orpc_bridge/` — the reusable protocol package
 
-Copy this file verbatim. It has no dependencies outside the standard library.
+Copy this directory verbatim. It has no dependencies outside the standard library, and it exposes the
+`Bridge` base class as well as the hub, so an app only writes its own procedures on top of it.
 
 **What it provides:**
 
@@ -82,7 +83,8 @@ class SubscriptionHub:
 
 **Protocol constants:**
 
-- `SUB_DESCRIPTOR = "__sub__"` — key in the descriptor dict returned by `open()`
+- `SUB_DESCRIPTOR = "$orpc"` + `SUB_DESCRIPTOR_KIND = "subscription"` — the namespaced marker in the
+  descriptor dict returned by `open()` (`{"$orpc": "subscription", "id": "<uuid>"}`)
 - `FRAME_STATE_KEY = "orpc_frame"` — state key carrying frame envelopes to JS
 
 The hub is thread-safe and can be called from worker threads.
@@ -156,7 +158,7 @@ WatchItemEvent = ProgressEvent | DoneEvent
 
 ```python
 import webview
-from .orpc_bridge import SubscriptionHub
+from orpc_bridge import Bridge as OrpcBridge, SubscriptionHub
 from .schemas import (
     GetItemInput, CreateItemInput, ItemOut,
     WatchItemInput, validate_or_value_error,
@@ -185,7 +187,7 @@ class Bridge:
 
     def watch_item(self, payload=None) -> dict:
         req = validate_or_value_error(WatchItemInput, payload)
-        # open() returns {"__sub__": "<uuid>"} — the link sees this and
+        # open() returns {"$orpc": "subscription", "id": "<uuid>"} — the link sees this and
         # converts the call into an AsyncIterator on the JS side
         return self._hub.open(topic=req.item_id)
 
@@ -220,7 +222,7 @@ hub.fail(item_id, "Something went wrong")
 For non-subscription pushes (e.g. push-only state like notifications), use `push_state`:
 
 ```python
-from .orpc_bridge import push_state
+from orpc_bridge import push_state
 
 push_state(window, "notification", {"text": "Build finished", "level": "ok"})
 ```
@@ -231,7 +233,7 @@ push_state(window, "notification", {"text": "Build finished", "level": "ok"})
 import webview
 from .bridge import Bridge
 from .event_push import EventSink     # your app's domain → wire mapping
-from .orpc_bridge import SubscriptionHub
+from orpc_bridge import SubscriptionHub
 
 def build() -> tuple[Bridge, SubscriptionHub]:
     hub = SubscriptionHub()
@@ -302,15 +304,23 @@ Copy this file once. It implements `ClientLink<ClientContext>` from `@orpc/clien
 **How it works:**
 
 1. **Regular call:** `await api[methodName](input)` — returns the result.
-2. **Streaming call:** if the result is `{ "__sub__": "<id>" }`, the link calls `buildSubscription(id, signal, api)` and returns the `AsyncIteratorClass` as the resolved value.
-3. **Frame routing:** `onStateChange("orpc_frame", ...)` listens for envelopes `{ id, frame }` pushed by Python's hub and routes each frame to the iterator that owns the id.
+2. **Streaming call:** if the result is `{ "$orpc": "subscription", "id": "<id>" }` (the older `{ "__sub__": "<id>" }` marker is still accepted), the link calls `createFrameSource(id, ...)` (in `rpc/pywebview-core.ts`) and wraps it in an `AsyncIteratorClass`.
+3. **Frame routing:** `onStateChange("orpc_frame", ...)` listens for envelopes `{ id, seq, frame }` pushed by Python's hub and routes each frame to the iterator that owns the id.
 4. **Cancellation:** when the iterator's `return()` or `AbortSignal` fires, the link calls `api.sub_cancel(id)` to tell Python to stop producing frames.
 
 ```typescript
 import { PywebviewLink } from "./rpc/link";
 import { createORPCClient } from "@orpc/client";
 
-const link = new PywebviewLink();
+// Every bridge method name, the state key, the subscription marker and the
+// timeouts are options — nothing is hard-coded in the transport.
+const link = new PywebviewLink({
+  readyMethod: "sub_ready",
+  cancelMethod: "sub_cancel",
+  frameStateKey: "orpc_frame",
+  callTimeoutMs: 0,          // 0 = wait forever
+  streamReadyTimeoutMs: 15_000,
+});
 const client = createORPCClient(link);
 ```
 
@@ -354,7 +364,7 @@ const create_item = oc
   .output(ItemOut);
 
 /**
- * Streaming procedure — Python returns { "__sub__": id }, the link
+ * Streaming procedure — Python returns { "$orpc": "subscription", id }, the link
  * converts it to an AsyncIterator<WatchEvent>.
  */
 const watch_item = oc
@@ -478,10 +488,10 @@ JS: orpc.watch_item({ itemId: "abc" })
   → api["watch_item"]({ itemId: "abc" })
   → Bridge.watch_item({"itemId": "abc"})
   → hub.open(topic="abc")
-  → {"__sub__": "uuid-1234"}
+  → {"$orpc": "subscription", "id": "uuid-1234"}
 
-Link detects {"__sub__": "uuid-1234"}
-  → buildSubscription("uuid-1234", signal, api)
+Link detects {"$orpc": "subscription", "id": "uuid-1234"}
+  → createFrameSource("uuid-1234", ...)
   → subscribes onStateChange("orpc_frame", ...)
   → calls api["sub_ready"]("uuid-1234")            ← handshake: handler is live
   → returns AsyncIteratorClass
@@ -489,7 +499,7 @@ Link detects {"__sub__": "uuid-1234"}
 Python worker thread:
   → hub.wait_ready("abc")                          ← blocks until sub_ready
   → hub.publish("abc", {"kind": "progress", "itemId": "abc", "percent": 42.0})
-  → push_state(window, "orpc_frame", {"id": "uuid-1234", "frame": {"event": "message", "data": {...}}})
+  → push_state(window, "orpc_frame", {"id": "uuid-1234", "seq": 1, "frame": {"event": "message", "data": {...}}})
   → window.state.orpc_frame = <dict>             ← pywebview propagates to JS
   → pywebview.state fires "change" event
   → onStateChange dispatcher routes to "uuid-1234" handler
@@ -498,7 +508,7 @@ Python worker thread:
 
 Python worker thread (completion):
   → hub.close("abc")
-  → push_state(window, "orpc_frame", {"id": "uuid-1234", "frame": {"event": "close"}})
+  → push_state(window, "orpc_frame", {"id": "uuid-1234", "seq": 2, "frame": {"event": "close"}})
   → iterator queue.push({ done: true }) → for-await loop ends
 
 JS cancellation:
@@ -513,16 +523,26 @@ JS cancellation:
 Python writes to `window.state.orpc_frame` (a plain dict):
 
 ```python
-{"id": "<sub_id>", "frame": <frame>}
+{"id": "<sub_id>", "seq": <int>, "frame": <frame>}
 ```
 
-Frame shapes:
+Frame shapes, following oRPC's async-iterator contract (`message` = `yield`, `error` = `throw`,
+`close` = `return`):
 
 | `event`     | Additional keys       | Meaning                                  |
 | ----------- | --------------------- | ---------------------------------------- |
 | `"message"` | `"data": <any>`       | One yielded value                        |
 | `"error"`   | `"data": "<message>"` | Stream failed; iterator throws           |
 | `"close"`   | —                     | Normal completion; iterator returns done |
+
+Ordering is part of the protocol: handshake, then data, then exactly one terminal frame (`close` after a
+normal return, `error` after a raise — never both, never none, nothing after it). Cancellation is not a
+terminal frame: `sub_cancel` means the consumer is gone, so Python stops producing and sends nothing.
+
+`seq` is monotonic per subscription. It is not decoration: pywebview skips a state assignment whose value
+equals the current one (`webview/state.py`), so two identical payloads in a row would otherwise collapse
+into a single frame. The JS iterator drains buffered values before it throws, so a stream that fails
+halfway still delivers what it produced.
 
 ### State key registry (by convention)
 
@@ -537,7 +557,7 @@ Frame shapes:
 
 ### Python
 
-- [ ] Copy `orpc_bridge.py` into your presentation layer (no edits needed)
+- [ ] Copy the `orpc_bridge` package into your project (no edits needed)
 - [ ] Create `schemas.py` — `Wire` base, input models, output models, event union
 - [ ] Create `Bridge` class with public methods for every procedure
 - [ ] Every streaming procedure returns `hub.open(topic=...)`

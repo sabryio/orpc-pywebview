@@ -4,8 +4,9 @@ A desktop app template that connects a **Python backend** to a **React + TypeScr
 [pywebview](https://pywebview.flowrl.com/) window using a **typed oRPC contract** — no HTTP server, no
 WebSocket, no port to manage.
 
-The RPC layer is a small, self-contained protocol (`src/presentation/orpc_bridge.py` +
-`frontend/src/rpc/link.ts`) that runs on top of `window.pywebview.api`. Request/response procedures are plain
+The RPC layer is a small, self-contained protocol — the `orpc_bridge/` Python package plus
+`frontend/src/rpc/link.ts` — that runs on top of `window.pywebview.api`. Both halves are generic: no demo
+name is hard-coded in either. Request/response procedures are plain
 Python methods; streaming procedures become real `AsyncIterator`s in JavaScript, fed through pywebview 6's
 shared state channel. The backend is written with Clean Architecture, and the hot paths have an optional
 **Rust core** (PyO3) that the app selects at runtime.
@@ -20,6 +21,7 @@ shared state channel. The backend is written with Clean Architecture, and the ho
 - [Project layout](#project-layout)
 - [Architecture](#architecture)
 - [The RPC layer](#the-rpc-layer)
+- [Reusing the bridge in another project](#reusing-the-bridge-in-another-project)
 - [Build, run, test](#build-run-test)
 - [Packaging a standalone build](#packaging-a-standalone-build)
 - [Troubleshooting](#troubleshooting)
@@ -32,8 +34,8 @@ shared state channel. The backend is written with Clean Architecture, and the ho
 | Capability | Where it lives |
 | --- | --- |
 | Typed RPC between JS and Python, contract-first | `frontend/src/rpc/contract.ts`, `src/presentation/api.py` |
-| Streaming procedure (async iterator over a state channel) | `src/presentation/event_push.py`, `frontend/src/rpc/link.ts` |
-| Readiness handshake + cancellation so no frame is lost | `SubscriptionHub.wait_ready`, `buildSubscription` |
+| Streaming procedure (async iterator over a state channel) | `orpc_bridge/bridge.py`, `src/presentation/event_push.py` |
+| Readiness handshake + cancellation so no frame is lost | `orpc_bridge/hub.py`, `frontend/src/rpc/pywebview-core.ts` |
 | Push-only state (a live clock, no subscription) | `ClockPusher`, `frontend/src/pywebview-state.ts` |
 | Clean Architecture in Python with dependency injection | `src/domain`, `src/application`, `src/infrastructure` |
 | Optional Rust core with an identical Python fallback | `rust_core/`, `src/infrastructure/repositories/` |
@@ -75,6 +77,11 @@ task dev          # runs the app with APP_DEBUG=1
 ├── main.py                        # entry point: container → Api → tray → window → webview.start()
 ├── Taskfile.yml                   # build graph (install / build / test / lint / format / clean)
 ├── build-exe.py                   # PyInstaller packaging
+├── orpc_bridge/                   # reusable transport (no app names inside)
+│   ├── bridge.py                  # Bridge: register procedures/streams, sub_ready/sub_cancel
+│   ├── hub.py                     # SubscriptionHub: subscriptions, queueing, state pushes
+│   ├── protocol.py                # descriptor + envelope + frame shapes
+│   └── README.md                  # five-step guide for a new project
 ├── src/
 │   ├── domain/                    # innermost layer: models + repository contracts
 │   │   ├── models/{enums,requests,responses}.py
@@ -86,8 +93,7 @@ task dev          # runs the app with APP_DEBUG=1
 │   │   ├── rust_wrapper.py        # typed wrapper over the PyO3 module (JSON → pydantic)
 │   │   └── ui/tray_icon.py        # pystray icon, created on a daemon thread
 │   ├── presentation/
-│   │   ├── api.py                 # the class exposed as window.pywebview.api
-│   │   ├── orpc_bridge.py         # app-agnostic protocol: SubscriptionHub + push_state
+│   │   ├── api.py                 # the class exposed as window.pywebview.api (a Bridge subclass)
 │   │   └── event_push.py          # domain events → wire frames, plus the clock push
 │   └── hello_core/                # the compiled Rust module lands here as _native.pyd / _native.so
 ├── rust_core/                     # PyO3 extension crate (`_native`)
@@ -97,7 +103,12 @@ task dev          # runs the app with APP_DEBUG=1
 │       ├── App.tsx                # the demo UI
 │       ├── queries.ts             # TanStack Query hooks derived from the oRPC client
 │       ├── pywebview-state.ts     # onStateChange / readState over pywebview state
-│       └── rpc/{contract,link,index}.ts
+│       └── rpc/
+│           ├── pywebview-core.ts  # transport core: calls, retry, timeout, frame routing
+│           ├── link.ts            # oRPC ClientLink adapter over the core
+│           ├── contract.ts        # procedure contract for this app
+│           └── index.ts           # the wired client
+├── frontend/tests/                # node:test suite for the transport core
 ├── tests/                         # pytest suite (Python backend, Rust backend, protocol, parity)
 └── orpc-pywebview.md              # long-form guide to the same protocol, written for reuse
 ```
@@ -120,7 +131,7 @@ flowchart LR
 
     subgraph Python["Python process"]
         Api["Api<br/>src/presentation/api.py"]
-        Hub["SubscriptionHub<br/>src/presentation/orpc_bridge.py"]
+        Hub["SubscriptionHub<br/>orpc_bridge/hub.py"]
         Push["CounterBroadcaster · ClockPusher<br/>src/presentation/event_push.py"]
         Svc["Application services"]
         Repo["Repositories"]
@@ -152,7 +163,7 @@ nothing from the outer layers, and the container is the single place that knows 
 ```mermaid
 flowchart TD
     subgraph Presentation
-        A["Api · orpc_bridge · event_push"]
+        A["Api (Bridge) · event_push<br/>orpc_bridge package"]
     end
     subgraph Application
         B["MessageService · MathService<br/>TextAnalysisService · SystemService"]
@@ -241,8 +252,10 @@ are available for extension.
 
 ### Procedures
 
-Procedure names are `snake_case` on both sides: the link resolves a contract path to the last path segment
-and calls `window.pywebview.api[thatName](input)`.
+Procedure names are `snake_case` on both sides: the link resolves a contract path to a bridge method and
+calls `window.pywebview.api[thatName](input)`. The default resolver tries the dotted path (`["posts","list"]`
+→ `posts.list`) and falls back to the last segment, so a flat router keeps working unchanged; pass
+`resolveMethod` to use your own naming rule.
 
 | Procedure | Input | Output | Notes |
 | --- | --- | --- | --- |
@@ -288,7 +301,8 @@ A Python exception rejects the JS promise; the link does not swallow it, so TanS
 
 ### A streaming call
 
-`watch_counter` returns `{"__sub__": "<uuid>"}`. The link recognises the descriptor, installs a frame handler
+`watch_counter` returns `{"$orpc": "subscription", "id": "<uuid>"}`. The link recognises the descriptor,
+installs a frame handler
 and returns an `AsyncIterator`. Nothing is published until the handler is live, and unmounting cancels the
 subscription in Python.
 
@@ -305,21 +319,21 @@ sequenceDiagram
     L->>A: api.watch_counter()
     A->>B: subscribe()
     B->>H: open(topic)
-    H-->>A: {"__sub__": sub_id}
+    H-->>A: {"$orpc": "subscription", "id": sub_id}
     A-->>L: descriptor
-    L->>L: buildSubscription(sub_id, signal)
+    L->>L: createFrameSource(sub_id, signal)
     L->>A: api.sub_ready(sub_id)
     A->>H: mark_ready(sub_id)
     Note over B,H: the replay thread was blocked in wait_ready(topic)
     B->>H: publish(topic, current count)
-    H->>St: state.orpc_frame = {id, frame: message}
+    H->>St: state.orpc_frame = {id, seq, frame: message}
     St-->>L: change event → queue → next()
     L-->>C: yield current count
     Note over C,A: later, the user clicks Increment
     C->>A: api.increment_counter()
     A->>B: broadcast(newCount)
     B->>H: publish(topic, newCount)
-    H->>St: state.orpc_frame = {id, frame: message}
+    H->>St: state.orpc_frame = {id, seq, frame: message}
     St-->>C: yield newCount
     Note over C,H: unmount → AbortController.abort()
     C->>L: abort
@@ -329,8 +343,9 @@ sequenceDiagram
 
 ### Frame protocol
 
-Frames travel as a single state assignment, `window.state.orpc_frame = {"id": <sub_id>, "frame": <frame>}`.
-pywebview JSON-encodes the value, propagates it to `pywebview.state` in JS and fires a `change` event.
+Frames travel as a single state assignment,
+`window.state.orpc_frame = {"id": <sub_id>, "seq": <int>, "frame": <frame>}`. pywebview JSON-encodes the
+value, propagates it to `pywebview.state` in JS and fires a `change` event.
 
 | `frame.event` | Payload | Meaning on the JS side |
 | --- | --- | --- |
@@ -338,8 +353,26 @@ pywebview JSON-encodes the value, propagates it to `pywebview.state` in JS and f
 | `error` | `data: <string>` | the iterator throws an `Error` with that message |
 | `close` | — | the iterator returns `done` |
 
-`hub.close(topic)` and `hub.fail(topic, msg)` drop the subscription on the Python side as they emit the final
-frame. `sub_cancel` covers the other direction: the consumer went away first.
+The frame kinds are oRPC's async-iterator contract: `message` is the default kind (a `yield`), `error` ends
+the stream with a failure (a `throw`), `close` ends it cleanly (a `return`). The order is part of the
+protocol, not an implementation detail:
+
+1. **Handshake** — the link installs its frame handler, then calls `sub_ready(sub_id)`. Until then Python
+   queues the stream's frames and flushes them in order, so no frame is written to a page that is not
+   listening yet.
+2. **Data** — one `message` frame per yielded value.
+3. **One terminal frame** — `close` when the procedure returned, `error` when it raised. Never both, never
+   none, and never a frame after it (`hub.close`/`hub.fail` drop the subscription as they emit it). The JS
+   iterator drains its buffered values before it throws, so a stream that failed halfway still delivers what
+   it produced.
+4. **Cancellation is not a terminal frame** — `sub_cancel` means the consumer went away (iterator
+   `return()`, an `AbortSignal`, a closing window). Python stops the producer and sends nothing: there is
+   nobody left to receive it.
+
+`seq` is monotonic per subscription, and it is what keeps repeated payloads alive: pywebview skips a state
+assignment whose value equals the current one, so two identical frames in a row would otherwise collapse
+into one. Values that cannot be JSON-encoded are reported as an `error` frame rather than silently killing
+the stream.
 
 ### Push-only state
 
@@ -358,7 +391,7 @@ State keys in use:
 
 | Key | Writer | Reader |
 | --- | --- | --- |
-| `orpc_frame` | `SubscriptionHub._broadcast` | `PywebviewLink` |
+| `orpc_frame` | `SubscriptionHub._broadcast` | `PywebviewLink` (`frameStateKey`) |
 | `server_time` | `ClockPusher._loop` | `App.tsx` via `onStateChange` |
 
 ### Keeping the two sides in step
@@ -369,7 +402,35 @@ State keys in use:
    reaches the JS caller as a rejected promise.
 3. Outputs are `model_dump()` of the response models, so the wire keys are `snake_case` and match the Zod
    schemas in the contract.
-4. A streaming procedure returns `hub.open(topic=...)`; everything else returns a dict.
+4. A streaming procedure returns `hub.open(topic=...)` (or is a `@bridge.stream` generator); everything else
+   returns a dict.
+
+---
+
+## Reusing the bridge in another project
+
+Nothing in `orpc_bridge/` or `frontend/src/rpc/pywebview-core.ts` mentions this app.
+
+```python
+from orpc_bridge import Bridge
+
+bridge = Bridge()
+
+@bridge.procedure
+def analyze_text(payload=None):
+    return {"words": len(payload["text"].split())}
+
+window = webview.create_window("app", "index.html", js_api=bridge)
+bridge.attach_window(window)            # before webview.start()
+```
+
+```ts
+const link = new PywebviewLink({ readyMethod: "bridge_ready", cancelMethod: "bridge_cancel" });
+const client = createORPCClient(link);
+```
+
+`orpc_bridge/README.md` documents the protocol and every option (bridge method names, state key,
+subscription marker, call timeout, retry, stream start timeout).
 
 ---
 
@@ -401,6 +462,7 @@ flowchart LR
 | `task run` | `uv run main.py` with debug off |
 | `task build:exe` | PyInstaller one-file windowed build |
 | `task test` / `task test:rust` | pytest / `cargo test` |
+| `task test:frontend` | `node --test` over the transport core (`bun run test`) |
 | `task lint` / `task typecheck` | ruff and oxlint / `ty` and `tsc` |
 | `task format` | `ruff format`, `cargo fmt`, `oxlint --fix` |
 | `task clean` | removes build artifacts, `dist/` and the copied native module |
@@ -417,12 +479,18 @@ flowchart LR
 | `test_rust_wrapper.py`, `test_rust_repositories.py` | the PyO3 module and its adapters (skipped without it) |
 | `test_backend_parity.py` | Rust and Python answers for the same input (skipped without the Rust core) |
 | `test_api.py` | the exposed `Api` surface, including the subscription handshake |
+| `test_orpc_bridge.py` | the reusable `orpc_bridge` package: queueing before readiness, frame order, terminal frames, cancellation, `Bridge` procedures and streams |
+| `test_demo_roundtrip.py` | the demo's own procedures driven over the wire protocol, headless |
 | `test_orpc_protocol.py` | `SubscriptionHub`, `wait_ready`/`cancel`, the clock push, input validation |
 | `test_container.py` | backend selection and factory wiring |
 
+`frontend/tests/pywebview-core.test.ts` covers the JavaScript transport core (method resolution, retry,
+timeouts, frame routing, ordering, cancellation) with `node --test` — no browser needed.
+
 ```bash
-task test                                   # uv run pytest tests/ -v
+task test                                   # uv run pytest tests/ -v, then the frontend tests
 uv run pytest tests/test_backend_parity.py -q   # only the Rust-vs-Python comparison
+cd frontend && bun run test                     # only the transport-core tests
 ```
 
 Without a built Rust core the suite reports the Rust-specific tests as skipped and everything else must pass.
@@ -471,3 +539,7 @@ task build:exe
 - **`orpc-pywebview.md`** is a longer, project-independent guide to the same protocol. Where it and the code
   differ, the code is authoritative: this app uses `snake_case` wire keys, while the guide shows a
   `model_dump(by_alias=True)` camelCase variant.
+- **A stream's terminal frame cannot survive a dead channel.** If the window rejects state writes (the app is
+  closing) the subscription is dropped and the JS side sees the stream stop; there is no channel left to
+  report it through. A consumer that never confirms readiness is dropped the same way, and the link turns
+  that into a clear timeout error instead of an iterator that waits forever.
