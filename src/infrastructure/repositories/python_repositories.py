@@ -32,9 +32,7 @@ class PythonTextAnalyzer(ITextAnalyzer):
 
     def analyze(self, text: str) -> TextAnalysis:
         words = text.split()
-        return TextAnalysis(
-            characters=len(text), words=len(words), lines=text.count("\n") + 1
-        )
+        return TextAnalysis(characters=len(text), words=len(words), lines=text.count("\n") + 1)
 
 
 class PythonMathCalculator(IMathCalculator):

@@ -72,9 +72,7 @@ class TestMessageResponse:
 
     def test_missing_required_field_raises(self):
         with pytest.raises(ValidationError):
-            MessageResponse.model_validate(
-                {"message": "Hi", "timestamp": "2025-01-01", "count": 1}
-            )
+            MessageResponse.model_validate({"message": "Hi", "timestamp": "2025-01-01", "count": 1})
 
 
 # ---------------------------------------------------------------------------

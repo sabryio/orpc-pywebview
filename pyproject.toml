@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Simple desktop app using pywebview and pystray"
 requires-python = ">=3.11"
 dependencies = [
-    "pywebview>=5.0.0",
+    "pywebview>=6.2.1",
     "pythonnet>=3.0.0",
     "clr_loader>=0.2.6",
     "psutil>=5.9.0",
@@ -27,6 +27,22 @@ root = ["."]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "C4", "PIE"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+# main.py reconfigures stdout/stderr encodings before importing anything else.
+"main.py" = ["E402"]
+
 
 [dependency-groups]
 dev = ["pytest>=9.2.0", "ruff>=0.17.6", "ty>=0.0.107"]

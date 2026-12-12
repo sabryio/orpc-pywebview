@@ -22,6 +22,7 @@ import webview
 from src.infrastructure.container import DependencyContainer
 from src.infrastructure.ui import create_tray_icon
 from src.presentation import Api
+from src.presentation.orpc_bridge import SubscriptionHub
 
 
 def main():
@@ -43,8 +44,9 @@ def main():
         print("   Using pure Python (build Rust core for speed)")
     print()
 
-    # Create API instance with dependency injection
-    api = Api(container)
+    # Create API instance with the oRPC subscription hub wired in
+    hub = SubscriptionHub()
+    api = Api(container, hub)
 
     # Create tray icon
     create_tray_icon(api, container.rust_available)
@@ -65,6 +67,9 @@ def main():
             resizable=True,
             frameless=False,
         )
+        if _window is None:
+            raise SystemExit("Failed to create window")
+        api.attach_window(_window)
     else:
         print("[ERROR] React frontend not found!")
         print("   Build it with: task build:frontend")

@@ -1,12 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import "./App.css";
+import { client } from "./rpc";
+import { onStateChange, readState } from "./pywebview-state";
 import {
   useAnalyzeText,
   useCalculateFibonacci,
   useCalculateStats,
   useCloseApp,
   useGetMessage,
-  usePywebViewState,
   useRustInfo,
   useShowNotification,
   useSystemInfo,
@@ -15,11 +16,14 @@ import {
 function App() {
   const [message, setMessage] = useState("Connecting to Python backend...");
   const [stats, setStats] = useState("");
+  const [counter, setCounter] = useState<number | null>(null);
+  const [serverTime, setServerTime] = useState(() =>
+    String(readState("server_time") ?? ""),
+  );
   const initialized = useRef(false);
 
   const rustInfoQuery = useRustInfo();
   const systemInfoQuery = useSystemInfo();
-  const pywebViewState = usePywebViewState();
 
   const getMessageMutation = useGetMessage();
   const analyzeMutation = useAnalyzeText();
@@ -52,12 +56,57 @@ function App() {
     });
   });
 
+  // ── Push sinks — wrapped in useEffectEvent so the subscription effects
+  // below stay dependency-free while always calling the latest handler.
+  const receiveServerTime = useEffectEvent((value: unknown) =>
+    setServerTime(String(value ?? "")),
+  );
+  const receiveCounter = useEffectEvent((value: number) => setCounter(value));
+
   useEffect(() => {
     if (rustInfoQuery.isSuccess && !initialized.current) {
       initialized.current = true;
       initializeGreeting();
     }
   }, [rustInfoQuery.isSuccess]);
+
+  // ── State push — server_time. Non-RPC: Python assigns
+  // window.state.server_time every second via push_state(); subscribe with
+  // the shared state module. Any value pushed before mount is seeded by the
+  // useState initializer above.
+  useEffect(() => onStateChange("server_time", receiveServerTime), []);
+
+  // ── Live counter — oRPC async iterable, consumed like the hello app's
+  // count() stream. Python yields the new value on every backend increment;
+  // aborting the controller makes the link call sub_cancel on unmount.
+  const counterAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    counterAbortRef.current = abort;
+    let stopped = false;
+
+    const consume = async () => {
+      try {
+        const stream = await client.watch_counter(undefined, {
+          signal: abort.signal,
+        });
+        for await (const value of stream) {
+          if (stopped || abort.signal.aborted) break;
+          receiveCounter(value);
+        }
+      } catch {
+        // stream aborted on unmount — nothing to surface
+      }
+    };
+    consume();
+
+    return () => {
+      stopped = true;
+      abort.abort();
+      counterAbortRef.current = null;
+    };
+  }, []);
 
   const callPython = () => {
     getMessageMutation.mutate(undefined, {
@@ -73,53 +122,62 @@ function App() {
 
   const testFibonacci = () => {
     setMessage("Calculating Fibonacci(35)...");
-    fibonacciMutation.mutate(35, {
-      onSuccess: (result) => {
-        setMessage(
-          `Fibonacci(35) = ${result.result}\nComputed in ${result.time_ms.toFixed(3)} ms using ${result.backend}`,
-        );
+    fibonacciMutation.mutate(
+      { n: 35 },
+      {
+        onSuccess: (result) => {
+          setMessage(
+            `Fibonacci(35) = ${result.result}\nComputed in ${result.time_ms.toFixed(3)} ms using ${result.backend}`,
+          );
+        },
+        onError: (error) => setMessage(`Error: ${error}`),
       },
-      onError: (error) => setMessage(`Error: ${error}`),
-    });
+    );
   };
 
   const testAnalyze = () => {
     const text =
       "Hello World from Rust! This is a test of the text analysis function. It counts words, characters, and more.";
-    analyzeMutation.mutate(text, {
-      onSuccess: (result) => {
-        const a = result.analysis;
-        const extra =
-          a.unique_words !== undefined && a.avg_word_length !== undefined
-            ? `\nUnique words: ${a.unique_words} | Avg word length: ${a.avg_word_length.toFixed(2)}`
-            : "";
-        setMessage(
-          `Text Analysis (${result.backend})\n` +
-            `Characters: ${a.characters} | Words: ${a.words} | Lines: ${a.lines}` +
-            extra,
-        );
+    analyzeMutation.mutate(
+      { text },
+      {
+        onSuccess: (result) => {
+          const a = result.analysis;
+          const extra =
+            a.unique_words !== undefined && a.avg_word_length !== undefined
+              ? `\nUnique words: ${a.unique_words} | Avg word length: ${a.avg_word_length.toFixed(2)}`
+              : "";
+          setMessage(
+            `Text Analysis (${result.backend})\n` +
+              `Characters: ${a.characters} | Words: ${a.words} | Lines: ${a.lines}` +
+              extra,
+          );
+        },
+        onError: (error) => setMessage(`Error: ${error}`),
       },
-      onError: (error) => setMessage(`Error: ${error}`),
-    });
+    );
   };
 
   const testStats = () => {
     const numbers = Array.from({ length: 100 }, () => Math.random() * 100);
-    statsMutation.mutate(numbers, {
-      onSuccess: (result) => {
-        const s = result.stats;
-        const extra =
-          s.min !== undefined && s.max !== undefined
-            ? `\nMin: ${s.min.toFixed(2)} | Max: ${s.max.toFixed(2)}`
-            : "";
-        setMessage(
-          `Statistics of 100 random numbers (${result.backend})\n` +
-            `Mean: ${s.mean.toFixed(2)} | Std Dev: ${s.stdev.toFixed(2)}` +
-            extra,
-        );
+    statsMutation.mutate(
+      { numbers },
+      {
+        onSuccess: (result) => {
+          const s = result.stats;
+          const extra =
+            s.min !== undefined && s.max !== undefined
+              ? `\nMin: ${s.min.toFixed(2)} | Max: ${s.max.toFixed(2)}`
+              : "";
+          setMessage(
+            `Statistics of 100 random numbers (${result.backend})\n` +
+              `Mean: ${s.mean.toFixed(2)} | Std Dev: ${s.stdev.toFixed(2)}` +
+              extra,
+          );
+        },
+        onError: (error) => setMessage(`Error: ${error}`),
       },
-      onError: (error) => setMessage(`Error: ${error}`),
-    });
+    );
   };
 
   const showSystemInfo = async () => {
@@ -149,9 +207,12 @@ function App() {
   };
 
   const showNotification = () => {
-    notificationMutation.mutate("Hello from React + TypeScript!", {
-      onError: (error) => console.error("Notification error:", error),
-    });
+    notificationMutation.mutate(
+      { message: "Hello from React + TypeScript!" },
+      {
+        onError: (error) => console.error("Notification error:", error),
+      },
+    );
   };
 
   const closeApp = () => {
@@ -177,10 +238,11 @@ function App() {
         <div className="rust-badge">
           {rustAvailable ? "🦀 Rust Enabled" : "🐍 Python Only"}
         </div>
-        {pywebViewState.counter !== undefined && (
-          <div className="rust-badge">
-            Clicks: {String(pywebViewState.counter)}
-          </div>
+        {counter !== null && (
+          <div className="rust-badge">Clicks: {counter}</div>
+        )}
+        {serverTime && (
+          <div className="rust-badge time-badge">🕐 {serverTime}</div>
         )}
       </div>
 

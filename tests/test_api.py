@@ -6,6 +6,7 @@ import pytest
 
 from src.infrastructure.container import DependencyContainer
 from src.presentation import Api
+from src.presentation.orpc_bridge import SubscriptionHub
 from tests.conftest import RUST_AVAILABLE
 
 
@@ -17,8 +18,8 @@ def container():
 
 @pytest.fixture
 def api(container):
-    """Api instance wired to the real container."""
-    return Api(container)
+    """Api instance wired to the real container and a subscription hub."""
+    return Api(container, SubscriptionHub())
 
 
 # ---------------------------------------------------------------------------
@@ -57,20 +58,24 @@ class TestApiGetMessage:
 
 class TestApiAnalyzeText:
     def test_returns_dict_with_analysis(self, api):
-        result = api.analyze_text("hello world")
+        result = api.analyze_text({"text": "hello world"})
         assert isinstance(result, dict)
         assert "analysis" in result
         assert "backend" in result
 
     def test_analysis_fields(self, api):
-        result = api.analyze_text("hello world")
+        result = api.analyze_text({"text": "hello world"})
         analysis = result["analysis"]
         assert analysis["characters"] == 11
         assert analysis["words"] == 2
 
     def test_empty_text(self, api):
-        result = api.analyze_text("")
+        result = api.analyze_text({"text": ""})
         assert result["analysis"]["words"] == 0
+
+    def test_missing_text_raises_value_error(self, api):
+        with pytest.raises(ValueError, match="text"):
+            api.analyze_text({})
 
 
 # ---------------------------------------------------------------------------
@@ -81,14 +86,18 @@ class TestApiAnalyzeText:
 class TestApiCalculateFibonacci:
     @pytest.mark.parametrize("n,expected", [(0, 0), (1, 1), (10, 55), (20, 6765)])
     def test_fibonacci(self, api, n, expected):
-        result = api.calculate_fibonacci(n)
+        result = api.calculate_fibonacci({"n": n})
         assert result["result"] == expected
         assert result["time_ms"] >= 0
         assert "backend" in result
 
     def test_fibonacci_too_large_raises(self, api):
         with pytest.raises(ValueError, match="too large"):
-            api.calculate_fibonacci(94)
+            api.calculate_fibonacci({"n": 94})
+
+    def test_negative_n_raises_value_error(self, api):
+        with pytest.raises(ValueError, match="n"):
+            api.calculate_fibonacci({"n": -1})
 
 
 # ---------------------------------------------------------------------------
@@ -98,25 +107,29 @@ class TestApiCalculateFibonacci:
 
 class TestApiCalculateStats:
     def test_normal(self, api):
-        result = api.calculate_stats([1.0, 2.0, 3.0, 4.0, 5.0])
+        result = api.calculate_stats({"numbers": [1.0, 2.0, 3.0, 4.0, 5.0]})
         assert result["stats"]["count"] == 5
         assert result["stats"]["mean"] == pytest.approx(3.0)
         assert "backend" in result
 
     def test_single_element(self, api):
-        result = api.calculate_stats([42.0])
+        result = api.calculate_stats({"numbers": [42.0]})
         assert result["stats"]["count"] == 1
         assert result["stats"]["stdev"] == 0
 
     def test_empty_raises(self, api):
         if RUST_AVAILABLE:
             with pytest.raises(ValueError, match="Empty list"):
-                api.calculate_stats([])
+                api.calculate_stats({"numbers": []})
         else:
             import statistics
 
             with pytest.raises(statistics.StatisticsError):
-                api.calculate_stats([])
+                api.calculate_stats({"numbers": []})
+
+    def test_missing_numbers_raises_value_error(self, api):
+        with pytest.raises(ValueError, match="numbers"):
+            api.calculate_stats({})
 
 
 # ---------------------------------------------------------------------------
@@ -160,18 +173,114 @@ class TestApiGetRustInfo:
 
 class TestApiShowNotification:
     def test_returns_success_true(self, api):
-        result = api.show_notification("Hello!")
+        result = api.show_notification({"message": "Hello!"})
         assert result["success"] is True
 
     def test_with_tray_set(self, api):
         api.tray = MagicMock()
-        api.show_notification("Test message")
+        api.show_notification({"message": "Test message"})
         api.tray.notify.assert_called_once_with("Test message", "Hello World App")
 
     def test_without_tray_does_not_raise(self, api):
         api.tray = None
-        result = api.show_notification("No tray")
+        result = api.show_notification({"message": "No tray"})
         assert result["success"] is True
+
+    def test_missing_message_raises_value_error(self, api):
+        with pytest.raises(ValueError, match="message"):
+            api.show_notification({})
+
+
+# ---------------------------------------------------------------------------
+# oRPC subscription handshake
+# ---------------------------------------------------------------------------
+
+
+class TestApiSubscriptionHandshake:
+    def test_sub_ready_marks_subscription(self, api):
+        descriptor = api._hub.open(topic="count-1")
+        assert api.sub_ready(descriptor["__sub__"]) == {"ready": True}
+        assert api._hub.topics() == ["count-1"]
+        assert api._hub.wait_ready("count-1", timeout=0.05) is True
+
+    def test_sub_cancel_drops_subscription(self, api):
+        descriptor = api._hub.open(topic="count-2")
+        assert api.sub_cancel(descriptor["__sub__"]) == {"cancelled": True}
+        assert api._hub.topics() == []
+
+    def test_attach_window_wires_hub(self, container):
+        hub = SubscriptionHub()
+        api = Api(container, hub)
+
+        class FakeWindow:
+            class state:
+                pass
+
+        window = FakeWindow()
+        api.attach_window(window)
+        assert hub.window is window
+
+    def test_attach_window_starts_server_time_clock(self, container):
+        hub = SubscriptionHub()
+        api = Api(container, hub)
+
+        class FakeWindow:
+            class state:
+                pass
+
+        api.attach_window(FakeWindow())
+        try:
+            assert api._clock._thread is not None
+        finally:
+            api._clock.stop()
+
+
+# ---------------------------------------------------------------------------
+# Counter stream endpoint
+# ---------------------------------------------------------------------------
+
+
+class TestApiWatchCounter:
+    def test_returns_subscription_descriptor(self, api):
+        descriptor = api.watch_counter()
+        assert list(descriptor) == ["__sub__"]
+        assert isinstance(descriptor["__sub__"], str)
+
+    def test_get_message_streams_counter_frame_to_subscriber(self, container):
+        from tests.test_orpc_protocol import RecordingState
+
+        hub = SubscriptionHub()
+        hub.attach(RecordingState.Window())
+        api = Api(container, hub)
+        api.attach_window(hub.window)
+
+        descriptor = api.watch_counter()
+        result = api.get_message()
+
+        frames = [
+            envelope
+            for key, envelope in hub.window.state.assignments
+            if key == "orpc_frame" and envelope["id"] == descriptor["__sub__"]
+        ]
+        assert len(frames) == 1
+        assert frames[0]["frame"] == {"event": "message", "data": result["count"]}
+
+    def test_cancelled_subscription_is_not_broadcast_to(self, container):
+        from tests.test_orpc_protocol import RecordingState
+
+        hub = SubscriptionHub()
+        hub.attach(RecordingState.Window())
+        api = Api(container, hub)
+        api.attach_window(hub.window)
+
+        descriptor = api.watch_counter()
+        api.sub_cancel(descriptor["__sub__"])
+        api.get_message()
+
+        counter_frames = [
+            envelope for key, envelope in hub.window.state.assignments if key == "orpc_frame"
+        ]
+        assert counter_frames == []
 
 
 # ---------------------------------------------------------------------------

@@ -7,10 +7,10 @@ with type-safe Python wrappers and full IDE support.
 try:
     # Try to import from the Rust extension in this package
     from . import _native
-    
+
     # Re-export for convenience
     __all__ = ["_native"]
-    
+
 except ImportError:
     # Rust module not built
     _native = None

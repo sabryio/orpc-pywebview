@@ -1,9 +1,10 @@
 """Domain enumerations."""
 
-from enum import Enum
+from enum import StrEnum
 
 
-class BackendType(str, Enum):
+class BackendType(StrEnum):
     """Backend implementation type."""
+
     RUST = "Rust 🦀"
     PYTHON = "Python 🐍"

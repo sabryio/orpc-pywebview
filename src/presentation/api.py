@@ -1,4 +1,11 @@
-"""API controller for the frontend."""
+"""API controller for the frontend.
+
+The React frontend calls this class through the oRPC-over-pywebview protocol
+(frontend/src/rpc): the contract's snake_case procedure names map to these
+methods 1:1 via the PywebviewLink. Input procedures receive the procedure
+input as a single dict validated against the pydantic request models in
+src/domain/models/requests.py; zero-input procedures take no argument at all.
+"""
 
 import webview
 
@@ -9,19 +16,30 @@ from ..application.services import (
     TextAnalysisService,
 )
 from ..domain.models import NotificationResponse
+from ..domain.models.requests import (
+    AnalyzeTextRequest,
+    FibonacciRequest,
+    NotificationRequest,
+    StatsRequest,
+    validate,
+)
 from ..infrastructure.container import DependencyContainer
+from .event_push import ClockPusher, CounterBroadcaster
+from .orpc_bridge import SubscriptionHub
 
 
 class Api:
     """Backend API exposed to the React frontend via pywebview."""
 
-    def __init__(self, container: DependencyContainer):
+    def __init__(self, container: DependencyContainer, hub: SubscriptionHub):
         """Initialize API with dependency injection.
 
         Args:
             container: Dependency injection container
+            hub: SubscriptionHub for oRPC streaming procedures and state pushes
         """
         self._container = container
+        self._hub = hub
         self._message_service = MessageService(
             container.get_counter_repository(), container.get_backend_type()
         )
@@ -32,7 +50,20 @@ class Api:
             container.get_math_calculator(), container.get_backend_type()
         )
         self._system_service = SystemService(container.get_system_info_provider())
+        self._counter_stream = CounterBroadcaster(hub)
+        self._clock = ClockPusher(hub)
+        self._window: webview.Window | None = None
         self.tray = None
+
+    def attach_window(self, window: webview.Window) -> None:
+        """Stores the main window, lets the hub push frames to it, and starts
+        the server_time state push.
+
+        Call once after webview.create_window(js_api=self).
+        """
+        self._window = window
+        self._hub.attach(window)
+        self._clock.start()
 
     def get_message(self) -> dict:
         """Get a greeting message.
@@ -42,57 +73,68 @@ class Api:
         """
         try:
             response = self._message_service.get_message()
-            # Push counter to frontend via pywebview.state for reactive updates
-            if webview.windows:
-                webview.windows[0].state["counter"] = response.count
+            # Stream the new counter value to subscribed frontends
+            self._counter_stream.broadcast(response.count)
             return response.model_dump()
         except Exception as e:
             print(f"Error in get_message: {e}")
             raise
 
-    def analyze_text(self, text: str) -> dict:
+    def watch_counter(self, payload: dict | None = None) -> dict:
+        """Open a subscription streaming the counter value on every change.
+
+        Returns {"__sub__": id} — the JS link converts this into an
+        AsyncIterator<number>. A frame is published by CounterBroadcaster
+        each time get_message() increments the backend counter.
+        """
+        return self._counter_stream.subscribe()
+
+    def analyze_text(self, payload: dict | None = None) -> dict:
         """Analyze text and return statistics.
 
         Args:
-            text: Text to analyze
+            payload: {"text": <str>} procedure input
 
         Returns:
             Dictionary with analysis results
         """
         try:
-            response = self._text_service.analyze_text(text)
+            req = validate(AnalyzeTextRequest, payload)
+            response = self._text_service.analyze_text(req.text)
             return response.model_dump()
         except Exception as e:
             print(f"Error in analyze_text: {e}")
             raise
 
-    def calculate_fibonacci(self, n: int) -> dict:
+    def calculate_fibonacci(self, payload: dict | None = None) -> dict:
         """Calculate nth Fibonacci number.
 
         Args:
-            n: Position in Fibonacci sequence
+            payload: {"n": <int>} procedure input
 
         Returns:
             Dictionary with result and timing
         """
         try:
-            response = self._math_service.calculate_fibonacci(n)
+            req = validate(FibonacciRequest, payload)
+            response = self._math_service.calculate_fibonacci(req.n)
             return response.model_dump()
         except Exception as e:
             print(f"Error in calculate_fibonacci: {e}")
             raise
 
-    def calculate_stats(self, numbers: list[float]) -> dict:
+    def calculate_stats(self, payload: dict | None = None) -> dict:
         """Calculate statistics for a list of numbers.
 
         Args:
-            numbers: List of numbers to analyze
+            payload: {"numbers": [<float>, ...]} procedure input
 
         Returns:
             Dictionary with statistical results
         """
         try:
-            response = self._math_service.calculate_statistics(numbers)
+            req = validate(StatsRequest, payload)
+            response = self._math_service.calculate_statistics(req.numbers)
             return response.model_dump()
         except Exception as e:
             print(f"Error in calculate_stats: {e}")
@@ -124,19 +166,20 @@ class Api:
             print(f"Error in get_rust_info: {e}")
             raise
 
-    def show_notification(self, message: str) -> dict:
+    def show_notification(self, payload: dict | None = None) -> dict:
         """Show a notification via the tray icon.
 
         Args:
-            message: Notification message
+            payload: {"message": <str>} procedure input
 
         Returns:
             Dictionary with success status
         """
-        print(f"Notification: {message}")
+        req = validate(NotificationRequest, payload)
+        print(f"Notification: {req.message}")
         if self.tray:
             try:
-                self.tray.notify(message, "Hello World App")
+                self.tray.notify(req.message, "Hello World App")
             except (AttributeError, RuntimeError) as e:
                 print(f"Failed to show notification: {e}")
 
@@ -145,4 +188,21 @@ class Api:
 
     def close_app(self):
         """Close the application."""
-        webview.windows[0].destroy()
+        if self._window is not None:
+            self._window.destroy()
+        else:
+            webview.windows[0].destroy()
+
+    # ── oRPC subscription handshake + cancellation ────────────────────────────
+
+    def sub_ready(self, sub_id: str) -> dict:
+        """Called by the JS link once its frame handler is installed.
+
+        Releases hub.wait_ready() so a streaming worker starts publishing
+        only after the stream consumer exists.
+        """
+        return self._hub.mark_ready(sub_id)
+
+    def sub_cancel(self, sub_id: str) -> dict:
+        """Called by the JS link when the iterator is closed or aborted."""
+        return self._hub.cancel(sub_id)

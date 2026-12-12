@@ -23,6 +23,7 @@ def container():
 # Backend detection
 # ---------------------------------------------------------------------------
 
+
 class TestContainerBackendDetection:
     def test_rust_available_matches_native(self):
         c = DependencyContainer()
@@ -36,6 +37,7 @@ class TestContainerBackendDetection:
 # ---------------------------------------------------------------------------
 # Repository selection
 # ---------------------------------------------------------------------------
+
 
 class TestContainerRepositories:
     def test_counter_repository_type(self, container):
@@ -79,6 +81,7 @@ class TestContainerRepositories:
 # Rust info
 # ---------------------------------------------------------------------------
 
+
 class TestContainerRustInfo:
     def test_get_rust_info_when_available(self, container):
         if not RUST_AVAILABLE:
@@ -110,6 +113,7 @@ class TestContainerRustInfo:
 # Python fallback
 # ---------------------------------------------------------------------------
 
+
 class TestContainerPythonFallback:
     def test_falls_back_to_python_when_rust_unavailable(self, monkeypatch):
         """Container selects Python repos when Rust import fails."""
@@ -133,6 +137,7 @@ class TestContainerPythonFallback:
 # ---------------------------------------------------------------------------
 # Functional smoke tests through the container
 # ---------------------------------------------------------------------------
+
 
 class TestContainerFunctional:
     def test_counter_increments(self, container):

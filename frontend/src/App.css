@@ -28,6 +28,11 @@ h1 {
   margin-bottom: 10px;
 }
 
+.time-badge {
+  font-family: 'Courier New', Courier, monospace;
+  margin-left: 10px;
+}
+
 .message {
   font-size: 1.1em;
   margin: 20px 0;

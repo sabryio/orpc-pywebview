@@ -1,6 +1,5 @@
 """Type stubs for hello_core package."""
 
-
 # The _native module (Rust extension)
 class _native:
     """Native Rust extension module."""

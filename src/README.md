@@ -92,7 +92,8 @@ class MessageResponse(BaseModel):
    # src/domain/interfaces/repositories.py
    class INewFeature(ABC):
        @abstractmethod
-       def do_something(self) -> Result: pass
+       def do_something(self) -> Result:
+           pass
    ```
 
 2. **Infrastructure Layer**: Implement for Rust and Python

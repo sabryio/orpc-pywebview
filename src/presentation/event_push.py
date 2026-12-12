@@ -1,0 +1,97 @@
+"""Event push layer: maps application events to the oRPC wire protocol.
+
+This module is the single place that knows how domain events map to outgoing
+subscription frames. api.py calls these helpers; it never calls hub.publish
+or push_state directly.
+
+Separating concerns:
+  api.py         — receives JS calls, validates inputs, coordinates work
+  event_push.py  — decides what goes on the wire and how it is serialised
+  orpc_bridge    — knows nothing about the app; just pushes frames
+"""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from datetime import UTC, datetime
+
+from .orpc_bridge import SubscriptionHub, push_state
+
+# ─── State key registry ───────────────────────────────────────────────────────
+
+#: State key for the server-time push. JS subscribes with onStateChange().
+SERVER_TIME_KEY = "server_time"
+
+
+class CounterBroadcaster:
+    """Fans the live counter value out to every active oRPC subscription.
+
+    The watch_counter procedure subscribes via subscribe(); every backend
+    increment is broadcast() to all open subscriptions as a "message" frame
+    carrying the new counter value. Topics whose subscription was cancelled
+    are pruned on broadcast, so the set never outlives its consumers.
+
+    Event-driven pushes need no wait_ready() dance: frames are only produced
+    on user-triggered increments, long after the JS link installed its frame
+    handler and confirmed readiness.
+    """
+
+    def __init__(self, hub: SubscriptionHub) -> None:
+        self._hub = hub
+        self._lock = threading.Lock()
+        self._topics: set[str] = set()
+
+    def subscribe(self) -> dict:
+        """Opens a subscription topic and returns the link descriptor.
+
+        Return this dict directly from the streaming procedure.
+        """
+        topic = str(uuid.uuid4())
+        with self._lock:
+            self._topics.add(topic)
+        return self._hub.open(topic=topic)
+
+    def broadcast(self, count: int) -> None:
+        """Publishes the new counter value to every still-active topic."""
+        active = set(self._hub.topics())
+        with self._lock:
+            self._topics &= active
+            topics = sorted(self._topics)
+        for topic in topics:
+            self._hub.publish(topic, count)
+
+
+# ─── Server time push ────────────────────────────────────────────────────────
+
+
+class ClockPusher:
+    """Pushes the current UTC time to window.state.server_time every second.
+
+    Non-RPC push: no subscription, no iterator — just a raw state assignment
+    via push_state(). The React app subscribes with
+    onStateChange(SERVER_TIME_KEY).
+    """
+
+    def __init__(self, hub: SubscriptionHub) -> None:
+        self._hub = hub
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        """Start the background clock thread. Call after the window is attached."""
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the clock thread gracefully."""
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(1.0):
+            push_state(
+                self._hub.window,
+                SERVER_TIME_KEY,
+                datetime.now(UTC).strftime("%H:%M:%S UTC"),
+            )
