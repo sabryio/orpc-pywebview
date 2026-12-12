@@ -55,12 +55,11 @@ pub fn increment_counter() -> PyResult<u64> {
 // --- String processing ---
 
 /// Generate a formatted greeting message.
+///
+/// Pure: formatting a greeting never touches application state, so the
+/// read-only `get_message` procedure leaves the state snapshot unchanged.
 #[pyfunction]
 pub fn format_message(name: String, count: u64) -> PyResult<String> {
-    let mut state = infrastructure::state::lock().map_err(py_err)?;
-    if let Some(s) = &mut *state {
-        application::record_message_sent(s);
-    }
     Ok(application::format_greeting(&name, count))
 }
 

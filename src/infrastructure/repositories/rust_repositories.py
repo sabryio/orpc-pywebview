@@ -1,5 +1,6 @@
 """Rust-based repository implementations."""
 
+import platform
 from typing import Any
 
 from ...domain.interfaces import (
@@ -39,7 +40,13 @@ class RustTextAnalyzer(ITextAnalyzer):
 
     def analyze(self, text: str) -> TextAnalysis:
         result = self._core.analyze_text(text)
-        return TextAnalysis(**result.model_dump())
+        return TextAnalysis(
+            characters=result.characters,
+            words=result.words,
+            lines=result.lines,
+            unique_words=result.unique_words,
+            avg_word_length=result.avg_word_length,
+        )
 
 
 class RustMathCalculator(IMathCalculator):
@@ -64,4 +71,11 @@ class RustSystemInfoProvider(ISystemInfoProvider):
 
     def get_system_info(self) -> SystemInfo:
         info = self._core.get_system_info()
-        return SystemInfo(**info.model_dump())
+        # The Rust provider reports OS and architecture; the Python runtime
+        # version is still the interpreter the app is running on, so fill it
+        # in here instead of dropping the field from the response.
+        return SystemInfo(
+            os=info.os,
+            arch=info.arch,
+            python_version=platform.python_version(),
+        )

@@ -20,11 +20,17 @@ class MessageResponse(BaseModel):
 
 
 class TextAnalysis(BaseModel):
-    """Text analysis result."""
+    """Text analysis result.
+
+    Every backend fills every field, so the frontend sees the same shape and
+    the same numbers whichever implementation answered the call.
+    """
 
     characters: int
     words: int
     lines: int
+    unique_words: int | None = None
+    avg_word_length: float | None = None
 
 
 class TextAnalysisResponse(BaseModel):

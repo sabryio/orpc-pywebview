@@ -82,6 +82,16 @@ class TestApiIncrementCounter:
         after = api.increment_counter()
         assert after["state"]["counter"] == after["count"] == before["count"] + 1
 
+    def test_get_message_leaves_the_state_snapshot_untouched(self, api):
+        """get_message is documented as read-only, so repeated greetings must
+        not change the state the UI displays."""
+        if not RUST_AVAILABLE:
+            pytest.skip("Rust state snapshot requires the Rust core")
+        api.increment_counter()
+        first = api.get_message()["state"]
+        second = api.get_message()["state"]
+        assert second == first
+
 
 # ---------------------------------------------------------------------------
 # Text analysis endpoint
@@ -104,6 +114,13 @@ class TestApiAnalyzeText:
     def test_empty_text(self, api):
         result = api.analyze_text({"text": ""})
         assert result["analysis"]["words"] == 0
+        assert result["analysis"]["characters"] == 0
+        assert result["analysis"]["lines"] == 1
+
+    def test_counts_characters_not_bytes(self, api):
+        result = api.analyze_text({"text": "مرحبا"})
+        assert result["analysis"]["characters"] == 5
+        assert result["analysis"]["words"] == 1
 
     def test_missing_text_raises_value_error(self, api):
         with pytest.raises(ValueError, match="text"):
@@ -204,7 +221,8 @@ class TestApiGetRustInfo:
 
 
 class TestApiShowNotification:
-    def test_returns_success_true(self, api):
+    def test_reports_success_when_the_tray_notified(self, api):
+        api.tray = MagicMock()
         result = api.show_notification({"message": "Hello!"})
         assert result["success"] is True
 
@@ -213,10 +231,16 @@ class TestApiShowNotification:
         api.show_notification({"message": "Test message"})
         api.tray.notify.assert_called_once_with("Test message", "Hello World App")
 
-    def test_without_tray_does_not_raise(self, api):
+    def test_reports_failure_without_a_tray(self, api):
         api.tray = None
         result = api.show_notification({"message": "No tray"})
-        assert result["success"] is True
+        assert result["success"] is False
+
+    def test_reports_failure_when_notify_raises(self, api):
+        api.tray = MagicMock()
+        api.tray.notify.side_effect = RuntimeError("no notification backend")
+        result = api.show_notification({"message": "Boom"})
+        assert result["success"] is False
 
     def test_missing_message_raises_value_error(self, api):
         with pytest.raises(ValueError, match="message"):

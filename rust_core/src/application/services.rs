@@ -24,11 +24,6 @@ pub fn increment_counter(state: &mut AppState) -> u64 {
     state.counter
 }
 
-/// Record that a message was sent.
-pub fn record_message_sent(state: &mut AppState) {
-    state.messages_sent += 1;
-}
-
 // --- Text services ---
 
 /// Format a greeting message.
@@ -38,21 +33,26 @@ pub fn format_greeting(name: &str, count: u64) -> String {
 }
 
 /// Analyze text and return word/character/line statistics.
+///
+/// The counts are defined to match the pure-Python fallback exactly:
+/// - `characters` counts Unicode scalar values, not UTF-8 bytes;
+/// - `lines` counts newline-separated lines, so `""` is one empty line and a
+///   trailing newline opens a new line;
+/// - `avg_word_length` averages word lengths in characters.
 pub fn analyze_text(text: &str) -> TextAnalysis {
-    let lines = text.lines().count();
     let words: Vec<&str> = text.split_whitespace().collect();
     let word_count = words.len();
     let unique_words: std::collections::HashSet<&str> = words.iter().cloned().collect();
-    let total_word_length: usize = words.iter().map(|w| w.len()).sum();
+    let total_word_length: usize = words.iter().map(|w| w.chars().count()).sum();
     let avg_word_length = if word_count > 0 {
         total_word_length as f64 / word_count as f64
     } else {
         0.0
     };
     TextAnalysis {
-        characters: text.len(),
+        characters: text.chars().count(),
         words: word_count,
-        lines,
+        lines: text.split('\n').count(),
         unique_words: unique_words.len(),
         avg_word_length,
     }
@@ -73,12 +73,20 @@ pub fn compute_stats(numbers: &[f64]) -> Result<Stats, String> {
     let sum: f64 = numbers.iter().sum();
     let count = numbers.len() as f64;
     let mean = sum / count;
-    let variance: f64 = numbers.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / count;
+    // Sample standard deviation (n - 1), matching Python's statistics.stdev.
+    // A single value has no spread, so it reports 0.0 instead of NaN.
+    let std_dev = if numbers.len() > 1 {
+        let variance: f64 =
+            numbers.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / (count - 1.0);
+        variance.sqrt()
+    } else {
+        0.0
+    };
     Ok(Stats {
         count: numbers.len(),
         sum,
         mean,
-        std_dev: variance.sqrt(),
+        std_dev,
         min: numbers.iter().cloned().fold(f64::INFINITY, f64::min),
         max: numbers.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
     })

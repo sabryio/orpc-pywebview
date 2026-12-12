@@ -35,13 +35,23 @@ class PythonTextAnalyzer(ITextAnalyzer):
 
     def analyze(self, text: str) -> TextAnalysis:
         words = text.split()
-        return TextAnalysis(characters=len(text), words=len(words), lines=text.count("\n") + 1)
+        total_word_length = sum(len(word) for word in words)
+        return TextAnalysis(
+            characters=len(text),
+            words=len(words),
+            lines=text.count("\n") + 1,
+            unique_words=len(set(words)),
+            avg_word_length=total_word_length / len(words) if words else 0.0,
+        )
 
 
 class PythonMathCalculator(IMathCalculator):
     """Python-based mathematical calculator."""
 
     def fibonacci(self, n: int) -> int:
+        # Same ceiling as the Rust core: fib(94) no longer fits in a u64.
+        if n > 93:
+            raise ValueError("Number too large (max 93)")
         if n <= 1:
             return n
         a, b = 0, 1

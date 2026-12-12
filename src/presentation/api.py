@@ -196,18 +196,22 @@ class Api:
             payload: {"message": <str>} procedure input
 
         Returns:
-            Dictionary with success status
+            Dictionary with the success status of the notification itself
         """
         req = validate(NotificationRequest, payload)
         print(f"Notification: {req.message}")
-        if self.tray:
+
+        # Report what actually happened. Without a tray icon there is no
+        # notification surface at all, so the call did not succeed.
+        success = False
+        if self.tray is not None:
             try:
                 self.tray.notify(req.message, "Hello World App")
+                success = True
             except (AttributeError, RuntimeError) as e:
                 print(f"Failed to show notification: {e}")
 
-        response = NotificationResponse(success=True)
-        return response.model_dump()
+        return NotificationResponse(success=success).model_dump()
 
     def close_app(self):
         """Close the application."""

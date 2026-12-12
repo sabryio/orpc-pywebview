@@ -13,7 +13,13 @@ def main() -> int:
     dest_dir = script_dir.parent / "src" / "hello_core"
 
     # Look for the built library (named _native by Cargo.toml [lib] name)
-    for candidate in ["_native.pyd", "_native.dll", "_native.so", "lib_native.so"]:
+    for candidate in [
+        "_native.pyd",
+        "_native.dll",
+        "_native.so",
+        "lib_native.so",
+        "lib_native.dylib",
+    ]:
         lib_path = target_release / candidate
         if lib_path.exists():
             break
@@ -27,11 +33,11 @@ def main() -> int:
     # Ensure destination directory exists
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    # On Windows, rename .dll to .pyd for Python import
-    if lib_path.suffix == ".dll":
-        dest_name = "_native.pyd"
-    else:
-        dest_name = lib_path.name
+    # Python imports the module as `_native`, so the copied file has to carry
+    # exactly that name: `.pyd` on Windows, `.so` on Linux and macOS. Copying
+    # Cargo's `lib_native.so` verbatim leaves the Rust core silently unused,
+    # because `from . import _native` cannot find it.
+    dest_name = "_native.pyd" if lib_path.suffix == ".dll" else "_native.so"
 
     dest_path = dest_dir / dest_name
 
