@@ -55,3 +55,7 @@ class MessageService:
     def current_count(self) -> int:
         """Read the current counter value without mutating it."""
         return self._counter_repo.get_count()
+
+    def state(self) -> dict | None:
+        """Read the backend state snapshot (None for the Python fallback)."""
+        return self._counter_repo.get_state()

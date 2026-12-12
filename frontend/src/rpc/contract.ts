@@ -81,6 +81,8 @@ const NotificationOutput = z.object({
 
 const CounterOutput = z.object({
   count: z.number().int(),
+  // Rust backend returns a state snapshot; Python fallback returns null
+  state: z.record(z.string(), z.unknown()).nullable().optional(),
   backend: BackendType,
 });
 
@@ -89,7 +91,7 @@ const CounterOutput = z.object({
 /** Greeting message; read-only — reports the current counter value. */
 const get_message = oc.output(MessageOutput);
 
-/** Advances the click counter and returns the new value. */
+/** Advances the click counter; returns the new value and state snapshot. */
 const increment_counter = oc.output(CounterOutput);
 
 /** Text statistics for the input string. */

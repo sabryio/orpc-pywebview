@@ -44,6 +44,15 @@ function App() {
   const rustAvailable = rustInfoQuery.data?.available ?? false;
   const backendLabel = rustAvailable ? "Rust 🦀" : "Python 🐍";
 
+  // Shared sink for backend state snapshots: both the read-only greeting
+  // and the counter increment return one, and the Rust State line should
+  // track whichever endpoint answered last — without a page refresh.
+  const applyBackendState = (
+    state: Record<string, unknown> | null | undefined,
+  ) => {
+    if (state) setStats(`Rust State: ${JSON.stringify(state)}`);
+  };
+
   // Auto-fetch greeting after Rust info is available.
   // The mutate call is wrapped in useEffectEvent so it reads the latest
   // mutation object without being a dependency of the effect.
@@ -51,9 +60,7 @@ function App() {
     getMessageMutation.mutate(undefined, {
       onSuccess: (result) => {
         setMessage(result.message);
-        if (result.state) {
-          setStats(`Rust State: ${JSON.stringify(result.state)}`);
-        }
+        applyBackendState(result.state);
       },
       onError: (error) => setMessage(`Error calling Python: ${error}`),
     });
@@ -115,9 +122,7 @@ function App() {
     getMessageMutation.mutate(undefined, {
       onSuccess: (result) => {
         setMessage(result.message);
-        if (result.state) {
-          setStats(`Rust State: ${JSON.stringify(result.state)}`);
-        }
+        applyBackendState(result.state);
       },
       onError: (error) => setMessage(`Error calling Python: ${error}`),
     });
@@ -129,7 +134,9 @@ function App() {
         setMessage(
           `Counter incremented to ${result.count} via ${result.backend}`,
         );
-        // Badge updates arrive through the watch_counter stream.
+        // Badge updates arrive through the watch_counter stream; refresh
+        // the Rust State line from the post-increment snapshot.
+        applyBackendState(result.state);
       },
       onError: (error) => setMessage(`Error: ${error}`),
     });

@@ -66,6 +66,13 @@ class TestMessageService:
         assert service.current_count() == 7
         assert repo._counter == 7
 
+    def test_state_exposes_repository_state(self):
+        repo = FakeCounterRepository(count=2, state={"counter": 2})
+        service = MessageService(repo, BackendType.PYTHON)
+
+        assert service.state() == {"counter": 2}
+        assert repo._counter == 2
+
     def test_get_message_state_none(self):
         repo = FakeCounterRepository(state=None)
         service = MessageService(repo, BackendType.PYTHON)

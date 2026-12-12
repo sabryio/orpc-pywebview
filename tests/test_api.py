@@ -57,10 +57,11 @@ class TestApiGetMessage:
 
 
 class TestApiIncrementCounter:
-    def test_returns_count_and_backend(self, api):
+    def test_returns_count_state_and_backend(self, api):
         result = api.increment_counter()
         assert isinstance(result, dict)
         assert isinstance(result["count"], int)
+        assert "state" in result
         expected = "Rust 🦀" if RUST_AVAILABLE else "Python 🐍"
         assert result["backend"] == expected
 
@@ -73,6 +74,13 @@ class TestApiIncrementCounter:
         incremented = api.increment_counter()
         message = api.get_message()
         assert message["count"] == incremented["count"]
+
+    def test_state_snapshot_reflects_increment(self, api):
+        if not RUST_AVAILABLE:
+            pytest.skip("Rust state snapshot requires the Rust core")
+        before = api.increment_counter()
+        after = api.increment_counter()
+        assert after["state"]["counter"] == after["count"] == before["count"] + 1
 
 
 # ---------------------------------------------------------------------------

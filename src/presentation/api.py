@@ -88,13 +88,19 @@ class Api:
 
         Mutating counterpart to get_message: invoked by an explicit user
         action (the frontend counter button), never during initialization.
+        Returns the new value together with the post-increment state
+        snapshot so the UI can refresh its Rust state display in place.
 
         Returns:
-            Dictionary with the new counter value and the active backend
+            Dictionary with the new counter value, state, and backend
         """
         count = self._message_service.increment()
         self._counter_stream.broadcast(count)
-        return {"count": count, "backend": self._container.get_backend_type().value}
+        return {
+            "count": count,
+            "state": self._message_service.state(),
+            "backend": self._container.get_backend_type().value,
+        }
 
     def watch_counter(self, payload: dict | None = None) -> dict:
         """Open a subscription streaming the counter value on every change.
