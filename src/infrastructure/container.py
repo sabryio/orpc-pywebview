@@ -1,5 +1,7 @@
 """Dependency injection container."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from ..domain.interfaces import (

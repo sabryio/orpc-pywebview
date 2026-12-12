@@ -4,6 +4,8 @@ This module provides strongly-typed interfaces to the Rust extension,
 parsing JSON strings into Pydantic models automatically.
 """
 
+from __future__ import annotations
+
 import json
 from typing import TYPE_CHECKING
 
