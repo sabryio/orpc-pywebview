@@ -2,7 +2,6 @@
 
 import platform
 import statistics
-from typing import Any
 
 from ...domain.interfaces import (
     ICounterRepository,
@@ -16,7 +15,7 @@ from ...domain.models import Statistics, SystemInfo, TextAnalysis
 class PythonCounterRepository(ICounterRepository):
     """Python-based counter implementation."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._counter = 0
 
     def increment(self) -> int:
@@ -26,7 +25,7 @@ class PythonCounterRepository(ICounterRepository):
     def get_count(self) -> int:
         return self._counter
 
-    def get_state(self) -> dict[str, Any] | None:
+    def get_state(self) -> dict[str, object] | None:
         return None
 
 

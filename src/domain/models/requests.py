@@ -5,7 +5,7 @@ each procedure input as a single dict; the Api controller validates it with
 these pydantic models before delegating to the application services.
 """
 
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -19,8 +19,12 @@ class Wire(BaseModel):
 TWire = TypeVar("TWire", bound=Wire)
 
 
-def validate(model: type[TWire], payload: Any) -> TWire:
-    """Validates or raises a one-line ValueError."""
+def validate(model: type[TWire], payload: object) -> TWire:
+    """Validates or raises a one-line ValueError.
+
+    ``payload`` is whatever the page sent: the link hands the procedure input
+    through untouched, so the model is what decides whether it is usable.
+    """
     try:
         return model.model_validate(payload or {})
     except ValidationError as error:

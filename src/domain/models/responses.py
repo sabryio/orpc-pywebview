@@ -1,7 +1,5 @@
 """Response models."""
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict
 
 from .enums import BackendType
@@ -14,7 +12,7 @@ class MessageResponse(BaseModel):
     timestamp: str
     backend: BackendType
     count: int
-    state: dict[str, Any] | None = None
+    state: dict[str, object] | None = None
 
     model_config = ConfigDict(use_enum_values=True)
 
@@ -81,7 +79,7 @@ class RustInfo(BaseModel):
     """Rust core information."""
 
     available: bool
-    version: dict[str, Any] | None = None
+    version: dict[str, object] | None = None
     error: str | None = None
 
 

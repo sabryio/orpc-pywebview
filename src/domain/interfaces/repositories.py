@@ -1,7 +1,6 @@
 """Repository interfaces."""
 
 from abc import ABC, abstractmethod
-from typing import Any
 
 from ..models.responses import Statistics, SystemInfo, TextAnalysis
 
@@ -18,7 +17,7 @@ class ICounterRepository(ABC):
         """Read the current counter value without mutating it."""
 
     @abstractmethod
-    def get_state(self) -> dict[str, Any] | None:
+    def get_state(self) -> dict[str, object] | None:
         """Get current state."""
 
 

@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from orpc_bridge import SubscriptionHub
+from orpc_bridge import Descriptor, SubscriptionHub
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class CounterBroadcaster:
         self._lock = threading.Lock()
         self._topics: set[str] = set()
 
-    def subscribe(self) -> dict:
+    def subscribe(self) -> Descriptor:
         """Opens a subscription topic and returns the link descriptor.
 
         Return this dict directly from the streaming procedure.

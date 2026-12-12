@@ -27,12 +27,12 @@ if TYPE_CHECKING:
 class DependencyContainer:
     """Dependency injection container."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.rust_available = False
         self._rust_core: RustCore | None = None
         self._init_rust_core()
 
-    def _init_rust_core(self):
+    def _init_rust_core(self) -> None:
         """Initialize Rust core if available."""
         try:
             from .rust_wrapper import get_rust_core

@@ -5,9 +5,15 @@ parsing JSON strings into Pydantic models automatically.
 """
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    # The stub in `src/hello_core/__init__.pyi` already describes the compiled
+    # module function by function; it is the one place that shape is written
+    # down, so this wrapper reuses it instead of restating it.
+    from src.hello_core import _native as NativeCore
 
 
 class StateData(BaseModel):
@@ -71,7 +77,7 @@ class RustCore:
         0
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the Rust core wrapper.
 
         Raises:
@@ -82,7 +88,7 @@ class RustCore:
 
             if _native is None:
                 raise ImportError("Rust core module '_native' is None")
-            self._core = _native
+            self._core: type[NativeCore] = _native
         except ImportError as e:
             raise ImportError(
                 "Rust core module '_native' not found. Build it with: task build:rust"
@@ -161,7 +167,7 @@ class RustCore:
 
     # === JSON Operations ===
 
-    def parse_json(self, json_str: str) -> dict[str, Any]:
+    def parse_json(self, json_str: str) -> dict[str, object]:
         """Parse and validate JSON.
 
         Args:

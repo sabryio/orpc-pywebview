@@ -1,7 +1,6 @@
 """Rust-based repository implementations."""
 
 import platform
-from typing import Any
 
 from ...domain.interfaces import (
     ICounterRepository,
@@ -16,7 +15,7 @@ from ..rust_wrapper import RustCore
 class RustCounterRepository(ICounterRepository):
     """Rust-based counter implementation."""
 
-    def __init__(self, rust_core: RustCore):
+    def __init__(self, rust_core: RustCore) -> None:
         self._core = rust_core
         self._core.init_state()
 
@@ -27,7 +26,7 @@ class RustCounterRepository(ICounterRepository):
         state = self._core.get_state()
         return state.counter if state is not None else 0
 
-    def get_state(self) -> dict[str, Any] | None:
+    def get_state(self) -> dict[str, object] | None:
         result = self._core.get_state()
         return result.model_dump() if result is not None else None
 
@@ -35,7 +34,7 @@ class RustCounterRepository(ICounterRepository):
 class RustTextAnalyzer(ITextAnalyzer):
     """Rust-based text analyzer."""
 
-    def __init__(self, rust_core: RustCore):
+    def __init__(self, rust_core: RustCore) -> None:
         self._core = rust_core
 
     def analyze(self, text: str) -> TextAnalysis:
@@ -52,7 +51,7 @@ class RustTextAnalyzer(ITextAnalyzer):
 class RustMathCalculator(IMathCalculator):
     """Rust-based mathematical calculator."""
 
-    def __init__(self, rust_core: RustCore):
+    def __init__(self, rust_core: RustCore) -> None:
         self._core = rust_core
 
     def fibonacci(self, n: int) -> int:
@@ -66,7 +65,7 @@ class RustMathCalculator(IMathCalculator):
 class RustSystemInfoProvider(ISystemInfoProvider):
     """Rust-based system info provider."""
 
-    def __init__(self, rust_core: RustCore):
+    def __init__(self, rust_core: RustCore) -> None:
         self._core = rust_core
 
     def get_system_info(self) -> SystemInfo:

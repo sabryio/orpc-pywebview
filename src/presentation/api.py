@@ -11,9 +11,11 @@ lives in the reusable `orpc_bridge` package; this class only adds the app's
 own procedures on top of it.
 """
 
+from typing import Protocol, cast
+
 import webview
 
-from orpc_bridge import Bridge, SubscriptionHub
+from orpc_bridge import Bridge, Descriptor, StateChannel, SubscriptionHub
 
 from ..application.services import (
     MathService,
@@ -33,10 +35,37 @@ from ..infrastructure.container import DependencyContainer
 from .event_push import ClockPusher, CounterBroadcaster
 
 
+class Window(Protocol):
+    """The slice of a pywebview window this API drives.
+
+    Only what the API touches is named here, so a test double (or another
+    window implementation) needs those two things and nothing more.
+    """
+
+    @property
+    def state(self) -> object: ...
+
+    def destroy(self) -> None: ...
+
+
+class TrayIcon(Protocol):
+    """The slice of a pystray icon this API drives.
+
+    pystray ships no type information, so its ``Icon`` reaches Python as an
+    unknown object; this protocol is the shape the app actually relies on.
+    """
+
+    def notify(self, message: str, title: str) -> None: ...
+
+    def stop(self) -> None: ...
+
+
 class Api(Bridge):
     """Backend API exposed to the React frontend via pywebview."""
 
-    def __init__(self, container: DependencyContainer, hub: SubscriptionHub | None = None):
+    def __init__(
+        self, container: DependencyContainer, hub: SubscriptionHub | None = None
+    ) -> None:
         """Initialize API with dependency injection.
 
         Args:
@@ -59,20 +88,25 @@ class Api(Bridge):
             self.hub, lambda: self._message_service.current_count()
         )
         self._clock = ClockPusher(self.hub)
-        self._window: webview.Window | None = None
-        self.tray = None
+        self._window: Window | None = None
+        self.tray: TrayIcon | None = None
 
-    def attach_window(self, window: webview.Window) -> None:
+    def attach_window(self, window: StateChannel) -> None:
         """Stores the main window, lets the hub push frames to it, and starts
         the server_time state push.
 
         Call once after webview.create_window(js_api=self).
+
+        The parameter keeps the hub's narrower contract (it only writes to
+        ``window.state``), so a stand-in window can be attached in tests. The
+        cast names what a real caller always passes: pywebview's ``Window``,
+        which also has ``destroy()`` for :meth:`close_app`.
         """
-        self._window = window
+        self._window = cast("Window", window)
         super().attach_window(window)
         self._clock.start()
 
-    def get_message(self) -> dict:
+    def get_message(self) -> dict[str, object]:
         """Get a greeting message.
 
         Read-only: reports the current counter value without advancing it,
@@ -88,7 +122,7 @@ class Api(Bridge):
             print(f"Error in get_message: {e}")
             raise
 
-    def increment_counter(self, payload: dict | None = None) -> dict:
+    def increment_counter(self, payload: dict[str, object] | None = None) -> dict[str, object]:
         """Advance the click counter and stream the new value.
 
         Mutating counterpart to get_message: invoked by an explicit user
@@ -107,7 +141,7 @@ class Api(Bridge):
             "backend": self._container.get_backend_type().value,
         }
 
-    def watch_counter(self, payload: dict | None = None) -> dict:
+    def watch_counter(self, payload: dict[str, object] | None = None) -> Descriptor:
         """Open a subscription streaming the counter value on every change.
 
         Returns {"$orpc": "subscription", "id": id} — the link converts this into an
@@ -117,7 +151,7 @@ class Api(Bridge):
         """
         return self._counter_stream.subscribe()
 
-    def analyze_text(self, payload: dict | None = None) -> dict:
+    def analyze_text(self, payload: dict[str, object] | None = None) -> dict[str, object]:
         """Analyze text and return statistics.
 
         Args:
@@ -134,7 +168,7 @@ class Api(Bridge):
             print(f"Error in analyze_text: {e}")
             raise
 
-    def calculate_fibonacci(self, payload: dict | None = None) -> dict:
+    def calculate_fibonacci(self, payload: dict[str, object] | None = None) -> dict[str, object]:
         """Calculate nth Fibonacci number.
 
         Args:
@@ -151,7 +185,7 @@ class Api(Bridge):
             print(f"Error in calculate_fibonacci: {e}")
             raise
 
-    def calculate_stats(self, payload: dict | None = None) -> dict:
+    def calculate_stats(self, payload: dict[str, object] | None = None) -> dict[str, object]:
         """Calculate statistics for a list of numbers.
 
         Args:
@@ -168,7 +202,7 @@ class Api(Bridge):
             print(f"Error in calculate_stats: {e}")
             raise
 
-    def get_system_info(self) -> dict:
+    def get_system_info(self) -> dict[str, object]:
         """Get system information.
 
         Returns:
@@ -181,7 +215,7 @@ class Api(Bridge):
             print(f"Error in get_system_info: {e}")
             raise
 
-    def get_rust_info(self) -> dict:
+    def get_rust_info(self) -> dict[str, object]:
         """Get Rust core information.
 
         Returns:
@@ -194,7 +228,7 @@ class Api(Bridge):
             print(f"Error in get_rust_info: {e}")
             raise
 
-    def show_notification(self, payload: dict | None = None) -> dict:
+    def show_notification(self, payload: dict[str, object] | None = None) -> dict[str, object]:
         """Show a notification via the tray icon.
 
         Args:
@@ -218,7 +252,7 @@ class Api(Bridge):
 
         return NotificationResponse(success=success).model_dump()
 
-    def close_app(self):
+    def close_app(self) -> None:
         """Close the application."""
         if self._window is not None:
             self._window.destroy()

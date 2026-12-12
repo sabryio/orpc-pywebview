@@ -9,7 +9,7 @@ from ...domain.models import BackendType, FibonacciResponse, StatisticsResponse
 class MathService:
     """Service for mathematical calculations."""
 
-    def __init__(self, calculator: IMathCalculator, backend_type: BackendType):
+    def __init__(self, calculator: IMathCalculator, backend_type: BackendType) -> None:
         self._calculator = calculator
         self._backend_type = backend_type
 

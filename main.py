@@ -26,7 +26,7 @@ from src.infrastructure.ui import create_tray_icon
 from src.presentation import Api
 
 
-def main():
+def main() -> None:
     """Main entry point."""
     print("=" * 60)
     print("Hello World Desktop App")

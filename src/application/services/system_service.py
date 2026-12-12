@@ -7,7 +7,7 @@ from ...domain.models import SystemInfo
 class SystemService:
     """Service for system information."""
 
-    def __init__(self, system_info_provider: ISystemInfoProvider):
+    def __init__(self, system_info_provider: ISystemInfoProvider) -> None:
         self._provider = system_info_provider
 
     def get_system_info(self) -> SystemInfo:

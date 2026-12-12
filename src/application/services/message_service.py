@@ -9,7 +9,7 @@ from ...domain.models import BackendType, MessageResponse
 class MessageService:
     """Service for handling greeting messages."""
 
-    def __init__(self, counter_repo: ICounterRepository, backend_type: BackendType):
+    def __init__(self, counter_repo: ICounterRepository, backend_type: BackendType) -> None:
         self._counter_repo = counter_repo
         self._backend_type = backend_type
 
@@ -56,6 +56,6 @@ class MessageService:
         """Read the current counter value without mutating it."""
         return self._counter_repo.get_count()
 
-    def state(self) -> dict | None:
+    def state(self) -> dict[str, object] | None:
         """Read the backend state snapshot (None for the Python fallback)."""
         return self._counter_repo.get_state()

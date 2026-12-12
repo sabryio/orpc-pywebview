@@ -1,12 +1,16 @@
 """System tray icon implementation."""
 
 import threading
+from typing import TYPE_CHECKING
 
 import webview
 from PIL import Image, ImageDraw
 
+if TYPE_CHECKING:
+    from ...presentation.api import Api, TrayIcon
 
-def create_tray_icon(api, rust_available: bool):
+
+def create_tray_icon(api: Api, rust_available: bool) -> None:
     """Create a system tray icon.
 
     Args:
@@ -22,12 +26,12 @@ def create_tray_icon(api, rust_available: bool):
         draw = ImageDraw.Draw(icon_image)
         draw.ellipse([16, 16, 48, 48], fill=(255, 255, 255, 255))
 
-        def on_open(icon, item):
+        def on_open(icon: TrayIcon, item: object) -> None:
             """Show the main window."""
             if webview.windows:
                 webview.windows[0].show()
 
-        def on_quit(icon, item):
+        def on_quit(icon: TrayIcon, item: object) -> None:
             """Quit the application."""
             icon.stop()
             if webview.windows:

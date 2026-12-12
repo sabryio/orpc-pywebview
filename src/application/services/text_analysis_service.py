@@ -7,7 +7,7 @@ from ...domain.models import BackendType, TextAnalysisResponse
 class TextAnalysisService:
     """Service for text analysis operations."""
 
-    def __init__(self, text_analyzer: ITextAnalyzer, backend_type: BackendType):
+    def __init__(self, text_analyzer: ITextAnalyzer, backend_type: BackendType) -> None:
         self._analyzer = text_analyzer
         self._backend_type = backend_type
 
