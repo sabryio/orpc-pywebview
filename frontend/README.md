@@ -1,32 +1,19 @@
-# React + TypeScript + Vite
+# Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + TypeScript + Vite for the pywebview desktop shell. The Python backend is reached through the
+typed oRPC contract in `src/rpc/contract.ts`; nothing here talks to a network.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+bun install
+bun run dev        # Vite dev server in a browser (no Python bridge: api calls will fail)
+bun run build      # tsc -b && vite build → ../dist, which main.py loads
+bun run typecheck  # tsc -b --noEmit
+bun run lint       # oxlint
+bun run lint:fix   # oxlint --fix
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+`bun run dev` is useful for layout work only: `window.pywebview` does not exist outside the desktop shell, so
+the app stays on the "Starting backend..." screen until pywebview dispatches `pywebviewready`. Build and run
+the whole app with `task dev` from the repository root.
+
+See the root [README](../README.md) for the architecture, the RPC protocol and the build graph.

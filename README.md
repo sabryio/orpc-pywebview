@@ -1,281 +1,473 @@
-# Hello World Desktop App
+# oRPC + pywebview
 
-A desktop application demonstrating clean architecture with React, Python, and Rust:
+A desktop app template that connects a **Python backend** to a **React + TypeScript frontend** inside a
+[pywebview](https://pywebview.flowrl.com/) window using a **typed oRPC contract** — no HTTP server, no
+WebSocket, no port to manage.
 
-- **Clean Architecture** - Layered design with Pydantic models
-- **React + TypeScript** - Modern frontend with Vite
-- **Python Backend** - Type-safe API with dependency injection
-- **Rust Core (PyO3)** - High-performance operations (optional)
-- **pywebview** - Cross-platform webview window
-- **pystray** - System tray integration
-- **Task** - Unified build automation
+The RPC layer is a small, self-contained protocol (`src/presentation/orpc_bridge.py` +
+`frontend/src/rpc/link.ts`) that runs on top of `window.pywebview.api`. Request/response procedures are plain
+Python methods; streaming procedures become real `AsyncIterator`s in JavaScript, fed through pywebview 6's
+shared state channel. The backend is written with Clean Architecture, and the hot paths have an optional
+**Rust core** (PyO3) that the app selects at runtime.
 
-## Features
+---
 
-- ✨ Modern web UI with gradient background
-- 🏗️ **Clean Architecture** with Pydantic models
-- 🐍 Python backend with dependency injection
-- 🦀 **Rust core for 10-100x performance boost**
-- 📱 System tray icon with menu
-- 🔔 Desktop notifications
-- 💬 Bidirectional JavaScript ↔ Python communication
-- ⚙️ Task-based build system
+## Contents
 
-## Quick Start
+- [What it demonstrates](#what-it-demonstrates)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Project layout](#project-layout)
+- [Architecture](#architecture)
+- [The RPC layer](#the-rpc-layer)
+- [Build, run, test](#build-run-test)
+- [Packaging a standalone build](#packaging-a-standalone-build)
+- [Troubleshooting](#troubleshooting)
+- [Known limitations](#known-limitations)
 
-```bash
-# Install Task (if not installed)
-# Windows: choco install go-task
-# Or download from: https://taskfile.dev/installation/
+---
 
-# Install dependencies
-task install
+## What it demonstrates
 
-# Build everything and run
-task dev
+| Capability | Where it lives |
+| --- | --- |
+| Typed RPC between JS and Python, contract-first | `frontend/src/rpc/contract.ts`, `src/presentation/api.py` |
+| Streaming procedure (async iterator over a state channel) | `src/presentation/event_push.py`, `frontend/src/rpc/link.ts` |
+| Readiness handshake + cancellation so no frame is lost | `SubscriptionHub.wait_ready`, `buildSubscription` |
+| Push-only state (a live clock, no subscription) | `ClockPusher`, `frontend/src/pywebview-state.ts` |
+| Clean Architecture in Python with dependency injection | `src/domain`, `src/application`, `src/infrastructure` |
+| Optional Rust core with an identical Python fallback | `rust_core/`, `src/infrastructure/repositories/` |
+| One build graph for Python, Rust and the frontend | `Taskfile.yml` |
 
-# Or just run (if already built)
-task run
-```
+---
 
-## Available Tasks
+## Requirements
 
-View all available tasks:
+| Tool | Version | Needed for |
+| --- | --- | --- |
+| Python | **3.11+** (`StrEnum` is used in the domain layer) | the app itself |
+| [uv](https://docs.astral.sh/uv/) | any recent | Python dependencies, `uv run`, `uv sync` |
+| [Bun](https://bun.sh/) | any recent | building the React frontend |
+| [Task](https://taskfile.dev/installation/) | v3 | the build graph in `Taskfile.yml` |
+| [Rust](https://rustup.rs/) | 1.99+ (edition 2024) | **optional** — the native core; without it the app runs on the pure-Python backend |
 
-```bash
-task --list
-```
+`pyproject.toml` pins `pywebview>=6.2.1`: the streaming transport relies on `Window.state`, which exists from
+pywebview 6.0.
 
-Common tasks:
+---
 
-```bash
-# Development
-task dev              # Build and run
-task run              # Run without rebuilding
-task watch            # Watch frontend for changes
-
-# Building
-task build            # Build all components
-task build:rust       # Build Rust core only
-task build:frontend   # Build frontend only
-task build:exe        # Build standalone .exe
-
-# Code Quality
-task typecheck        # Type check all code
-task lint             # Run linters
-task format           # Format all code
-task test             # Run tests
-
-# Maintenance
-task clean            # Clean all build artifacts
-
-# Utilities
-task check            # Check if tools are installed
-task info             # Show project information
-```
-
-## Installation & Setup
-
-### Prerequisites
-
-- **Python 3.9+** with uv ([Install uv](https://docs.astral.sh/uv/getting-started/installation/))
-- **Rust** (optional, for performance) ([Install from rustup.rs](https://rustup.rs/))
-- **Bun** (for frontend) ([Install from bun.sh](https://bun.sh/))
-- **Task** (build automation) ([Install from taskfile.dev](https://taskfile.dev/installation/))
-
-### Quick Setup
+## Quick start
 
 ```bash
-# Install all dependencies
-task install
-
-# Build everything
-task build
-
-# Run the app
-task dev
+task install      # uv sync + bun install
+task build        # Rust core (if cargo is installed) + React bundle into dist/
+task dev          # runs the app with APP_DEBUG=1
 ```
 
-## How It Works
+`task run` starts the app without rebuilding. `task --list` shows every task.
 
-1. **WebView Window**: Uses `pywebview` to create a native window with HTML/CSS/JS content
-2. **Python API**: The `Api` class is exposed to JavaScript via `pywebview.api`
-3. **Rust Core**: Performance-critical operations delegated to Rust via PyO3 bindings
-4. **Tray Icon**: `pystray` creates a system tray icon with a menu
-5. **Communication**: JavaScript ↔ Python ↔ Rust bidirectional communication
+---
+
+## Project layout
+
+```
+.
+├── main.py                        # entry point: container → Api → tray → window → webview.start()
+├── Taskfile.yml                   # build graph (install / build / test / lint / format / clean)
+├── build-exe.py                   # PyInstaller packaging
+├── src/
+│   ├── domain/                    # innermost layer: models + repository contracts
+│   │   ├── models/{enums,requests,responses}.py
+│   │   └── interfaces/repositories.py
+│   ├── application/services/      # use cases: message, math, text analysis, system info
+│   ├── infrastructure/
+│   │   ├── container.py           # dependency injection + backend selection
+│   │   ├── repositories/          # Rust implementations and Python fallbacks
+│   │   ├── rust_wrapper.py        # typed wrapper over the PyO3 module (JSON → pydantic)
+│   │   └── ui/tray_icon.py        # pystray icon, created on a daemon thread
+│   ├── presentation/
+│   │   ├── api.py                 # the class exposed as window.pywebview.api
+│   │   ├── orpc_bridge.py         # app-agnostic protocol: SubscriptionHub + push_state
+│   │   └── event_push.py          # domain events → wire frames, plus the clock push
+│   └── hello_core/                # the compiled Rust module lands here as _native.pyd / _native.so
+├── rust_core/                     # PyO3 extension crate (`_native`)
+├── frontend/                      # React 19 + Vite + TanStack Query
+│   └── src/
+│       ├── main.tsx               # QueryClient + wait for `pywebviewready`
+│       ├── App.tsx                # the demo UI
+│       ├── queries.ts             # TanStack Query hooks derived from the oRPC client
+│       ├── pywebview-state.ts     # onStateChange / readState over pywebview state
+│       └── rpc/{contract,link,index}.ts
+├── tests/                         # pytest suite (Python backend, Rust backend, protocol, parity)
+└── orpc-pywebview.md              # long-form guide to the same protocol, written for reuse
+```
+
+---
 
 ## Architecture
 
-### Clean Architecture Layers
+### Runtime shape
 
-```
-src/
-├── domain/           # Business logic & models (innermost)
-│   ├── models/      # Pydantic data models
-│   └── interfaces/  # Repository contracts (ABC)
-├── application/      # Use cases & services
-│   └── services/    # Business logic orchestration
-├── infrastructure/   # External implementations (outermost)
-│   ├── repositories/ # Rust/Python implementations
-│   ├── ui/          # System tray integration
-│   └── container.py # Dependency injection
-└── presentation/     # API controllers
-    └── api.py       # WebView API
+```mermaid
+flowchart LR
+    subgraph WebView["pywebview window"]
+        UI["React 19 + TypeScript<br/>TanStack Query"]
+        Link["PywebviewLink<br/>frontend/src/rpc/link.ts"]
+        State["pywebview.state proxy<br/>onStateChange / readState"]
+        UI --> Link
+        State --> UI
+    end
 
-See src/README.md for detailed architecture documentation.
-```
+    subgraph Python["Python process"]
+        Api["Api<br/>src/presentation/api.py"]
+        Hub["SubscriptionHub<br/>src/presentation/orpc_bridge.py"]
+        Push["CounterBroadcaster · ClockPusher<br/>src/presentation/event_push.py"]
+        Svc["Application services"]
+        Repo["Repositories"]
+        Api --> Svc
+        Svc --> Repo
+        Push --> Hub
+        Api --> Push
+    end
 
-### System Architecture
+    Rust["Rust core _native<br/>PyO3 cdylib"]
+    Tray["pystray tray icon"]
 
-```
-┌─────────────────────────────────────┐
-│  React + TypeScript + Vite          │  ← Frontend
-│  (Built to dist/)                   │
-├─────────────────────────────────────┤
-│  PyWebView Bridge                   │  ← React ↔ Python
-│  window.pywebview.api               │
-├─────────────────────────────────────┤
-│  Presentation Layer (API)           │  ← Controllers
-│  • Type-safe endpoints              │
-│  • Pydantic serialization           │
-├─────────────────────────────────────┤
-│  Application Layer (Services)       │  ← Business Logic
-│  • MessageService                   │
-│  • MathService                      │
-│  • TextAnalysisService              │
-├─────────────────────────────────────┤
-│  Infrastructure Layer               │  ← Implementations
-│  • RustRepository (fast)            │
-│  • PythonRepository (fallback)      │
-│  • DependencyContainer (DI)         │
-├─────────────────────────────────────┤
-│  Domain Layer                       │  ← Core Models
-│  • Pydantic models                  │
-│  • Repository interfaces (ABC)      │
-└─────────────────────────────────────┘
+    Link -->|"api.method(input)"| Api
+    Hub -->|"state.orpc_frame = envelope"| State
+    Push -->|"state.server_time"| State
+    Repo -.->|"when available"| Rust
+    Api --- Tray
 ```
 
-## Performance Comparison
+Every arrow is a real call path in the code: `Link` awaits `window.pywebview.api[method]`, `Hub` writes
+`window.state.orpc_frame`, `ClockPusher` writes `window.state.server_time`, and the repositories delegate to
+the Rust module only when the container found it.
 
-When Rust core is built and available:
+### Python layers
 
-| Operation     | Pure Python | With Rust | Speedup   |
-| ------------- | ----------- | --------- | --------- |
-| Fibonacci(35) | ~150ms      | ~0.1ms    | **1500x** |
-| Text Analysis | ~5ms        | ~0.05ms   | **100x**  |
-| JSON Parsing  | ~2ms        | ~0.5ms    | **4x**    |
-| Statistics    | ~3ms        | ~0.2ms    | **15x**   |
+Dependencies point inward only: `presentation → application → domain ← infrastructure`. The domain imports
+nothing from the outer layers, and the container is the single place that knows which implementation is live.
 
-_Times are approximate and vary by system_
-
-## Key Concepts from openhop
-
-This example demonstrates the same architectural patterns used in openhop:
-
-1. **PyO3 Bindings**: Rust extension module via PyO3 (like `openhop_core.pyd`)
-2. **API Class Pattern**: Backend logic exposed through a class (like `AvatarControlApi`)
-3. **HTML UI**: Full web stack for the UI (like openhop's `src/ui/`)
-4. **System Tray**: Background presence with tray icon (like `openhop_tray.py`)
-5. **Threading**: Tray icon runs in a separate daemon thread
-6. **Notifications**: Desktop notifications via tray icon
-7. **Performance**: Critical paths optimized in Rust, exposed to Python
-
-## Project Structure
-
-```
-hello_world_example/
-├── src/                    # Clean Architecture layers
-│   ├── domain/            # Business models & interfaces
-│   │   ├── models/       # Pydantic models
-│   │   └── interfaces/   # Repository contracts
-│   ├── application/       # Use cases & services
-│   │   └── services/
-│   ├── infrastructure/    # External implementations
-│   │   ├── repositories/ # Rust/Python repos
-│   │   ├── ui/          # Tray icon
-│   │   └── container.py # Dependency injection
-│   └── presentation/      # API controllers
-│       └── api.py
-├── frontend/               # React + TypeScript
-│   ├── src/
-│   │   ├── App.tsx        # Main component
-│   │   └── main.tsx       # Entry point
-│   └── package.json
-├── rust_core/              # Rust extension module
-│   ├── src/lib.rs         # PyO3 bindings
-│   └── Cargo.toml
-├── dist/                   # Built frontend (generated)
-├── main.py                 # Entry point
-├── Taskfile.yml            # Build automation
-└── pyproject.toml          # Python dependencies
+```mermaid
+flowchart TD
+    subgraph Presentation
+        A["Api · orpc_bridge · event_push"]
+    end
+    subgraph Application
+        B["MessageService · MathService<br/>TextAnalysisService · SystemService"]
+    end
+    subgraph Domain
+        C["models: requests, responses, enums<br/>interfaces: ICounterRepository, ITextAnalyzer,<br/>IMathCalculator, ISystemInfoProvider"]
+    end
+    subgraph Infrastructure
+        D["Rust*Repository / Python*Repository<br/>RustCore wrapper · DependencyContainer<br/>tray_icon"]
+    end
+    A --> B
+    B --> C
+    D --> C
+    D -.->|"RustInfo / state snapshots"| A
 ```
 
-## Key Files
+```mermaid
+classDiagram
+    class ICounterRepository {
+        <<interface>>
+        +increment() int
+        +get_count() int
+        +get_state() dict
+    }
+    class ITextAnalyzer {
+        <<interface>>
+        +analyze(text) TextAnalysis
+    }
+    class IMathCalculator {
+        <<interface>>
+        +fibonacci(n) int
+        +calculate_stats(numbers) Statistics
+    }
+    class ISystemInfoProvider {
+        <<interface>>
+        +get_system_info() SystemInfo
+    }
+    ICounterRepository <|.. RustCounterRepository
+    ICounterRepository <|.. PythonCounterRepository
+    ITextAnalyzer <|.. RustTextAnalyzer
+    ITextAnalyzer <|.. PythonTextAnalyzer
+    IMathCalculator <|.. RustMathCalculator
+    IMathCalculator <|.. PythonMathCalculator
+    ISystemInfoProvider <|.. RustSystemInfoProvider
+    ISystemInfoProvider <|.. PythonSystemInfoProvider
+```
 
-- **Taskfile.yml**: Build automation (replaces PowerShell scripts)
-- **src/**: Clean architecture implementation
-  - **domain/models/responses.py**: Pydantic response models
-  - **domain/interfaces/repositories.py**: Repository contracts
-  - **application/services/**: Business logic services
-  - **infrastructure/container.py**: Dependency injection
-  - **presentation/api.py**: WebView API controller
-- **frontend/src/App.tsx**: React component with TypeScript
-- **main.py**: Entry point, initializes DI and starts app
-- **rust_core/src/lib.rs**: High-performance Rust functions
-- **hello_core.pyd**: Compiled Rust extension (generated)
+### Backend selection
 
-## Next Steps
+`DependencyContainer.__init__` tries to import `src.hello_core._native`. If that import fails, every factory
+returns the pure-Python implementation and the UI reports `Python 🐍` instead of `Rust 🦀`.
 
-To extend this application:
+```mermaid
+flowchart TD
+    Start["DependencyContainer()"] --> Import{"import<br/>src.hello_core._native"}
+    Import -->|"ok"| RustOn["rust_available = True<br/>RustCounterRepository, RustTextAnalyzer,<br/>RustMathCalculator, RustSystemInfoProvider"]
+    Import -->|"ImportError"| PyOnly["rust_available = False<br/>Python* implementations"]
+    RustOn --> Api["Api(container, hub)"]
+    PyOnly --> Api
+    Api --> Proc["every procedure reports<br/>backend = 'Rust 🦀' | 'Python 🐍'"]
+```
 
-1. **Add new features** - Follow clean architecture patterns in `src/README.md`
-2. **Database integration** - Add repository for SQLite/PostgreSQL
-3. **More Rust functions** - Extend `rust_core/src/lib.rs` for I/O, networking
-4. **Window management** - Frameless window, custom title bar
-5. **Settings persistence** - Add configuration service
-6. **Auto-update** - Implement update checking and installation
+Both implementations must agree numerically; `tests/test_backend_parity.py` pins them to each other whenever
+the Rust core is importable.
 
-## Troubleshooting
+### Rust core
 
-**"Rust core not found"**
+```mermaid
+flowchart TD
+    Lib["lib.rs<br/>#[pymodule] _native"] --> Pres["presentation::register"]
+    Pres --> FFI["ffi::bindings<br/>12 #[pyfunction]s"]
+    FFI --> App["application::services<br/>pure logic, Result&lt;T, String&gt;"]
+    FFI --> Infra["infrastructure::state (Mutex&lt;Option&lt;AppState&gt;&gt;)<br/>infrastructure::system"]
+    App --> Dom["domain::models<br/>serde structs"]
+    Infra --> Dom
+```
+
+The 12 exported functions are `init_state`, `get_state`, `increment_counter`, `format_message`,
+`analyze_text`, `batch_uppercase`, `parse_json`, `calculate_stats`, `fibonacci`, `simple_hash`,
+`get_system_info` and `version_info`. The Python app uses the ones behind its repository interfaces; the rest
+are available for extension.
+
+---
+
+## The RPC layer
+
+### Procedures
+
+Procedure names are `snake_case` on both sides: the link resolves a contract path to the last path segment
+and calls `window.pywebview.api[thatName](input)`.
+
+| Procedure | Input | Output | Notes |
+| --- | --- | --- | --- |
+| `get_message` | — | `{message, timestamp, backend, count, state?}` | read-only: never advances the counter or the state snapshot |
+| `increment_counter` | — | `{count, state?, backend}` | advances the counter and broadcasts to `watch_counter` subscribers |
+| `analyze_text` | `{text}` | `{analysis: {characters, words, lines, unique_words, avg_word_length}, backend}` | characters are Unicode scalar values, not bytes |
+| `calculate_fibonacci` | `{n}` (0–93) | `{result, time_ms, backend}` | both backends reject `n > 93` with `Number too large (max 93)` |
+| `calculate_stats` | `{numbers: number[]}` | `{stats: {count, mean, stdev}, backend}` | `stdev` is the sample deviation (n−1), `0.0` for a single value |
+| `get_system_info` | — | `{os, arch, python_version}` | `python_version` is filled on both backends |
+| `get_rust_info` | — | `{available, version?, error?}` | `version` carries `version`, `rust_edition`, `pyo3_version`, `features` |
+| `watch_counter` | — | `AsyncIterator<number>` | streaming procedure — see below |
+| `show_notification` | `{message}` | `{success}` | `success` is `false` when there is no tray icon or the tray call raised |
+| `close_app` | — | — | destroys the main window |
+
+Two additional methods are part of the protocol but not of the contract: `sub_ready(sub_id)` and
+`sub_cancel(sub_id)`.
+
+### A regular call
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as React component
+    participant Q as TanStack Query hook
+    participant L as PywebviewLink
+    participant P as Api (Python)
+    participant S as Application service
+    participant X as Repository
+    R->>Q: mutate / refetch
+    Q->>L: client.analyze_text({ text })
+    L->>P: api.analyze_text({ text })
+    P->>P: validate(AnalyzeTextRequest, payload)
+    P->>S: analyze_text(text)
+    S->>X: analyze(text)
+    X-->>S: TextAnalysis
+    S-->>P: TextAnalysisResponse
+    P-->>L: model_dump()
+    L-->>Q: plain object
+    Q-->>R: onSuccess(result)
+```
+
+A Python exception rejects the JS promise; the link does not swallow it, so TanStack Query's `onError` runs.
+
+### A streaming call
+
+`watch_counter` returns `{"__sub__": "<uuid>"}`. The link recognises the descriptor, installs a frame handler
+and returns an `AsyncIterator`. Nothing is published until the handler is live, and unmounting cancels the
+subscription in Python.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as App.tsx (for await)
+    participant L as PywebviewLink
+    participant A as Api.watch_counter
+    participant B as CounterBroadcaster
+    participant H as SubscriptionHub
+    participant St as pywebview.state
+    C->>L: client.watch_counter(undefined, {signal})
+    L->>A: api.watch_counter()
+    A->>B: subscribe()
+    B->>H: open(topic)
+    H-->>A: {"__sub__": sub_id}
+    A-->>L: descriptor
+    L->>L: buildSubscription(sub_id, signal)
+    L->>A: api.sub_ready(sub_id)
+    A->>H: mark_ready(sub_id)
+    Note over B,H: the replay thread was blocked in wait_ready(topic)
+    B->>H: publish(topic, current count)
+    H->>St: state.orpc_frame = {id, frame: message}
+    St-->>L: change event → queue → next()
+    L-->>C: yield current count
+    Note over C,A: later, the user clicks Increment
+    C->>A: api.increment_counter()
+    A->>B: broadcast(newCount)
+    B->>H: publish(topic, newCount)
+    H->>St: state.orpc_frame = {id, frame: message}
+    St-->>C: yield newCount
+    Note over C,H: unmount → AbortController.abort()
+    C->>L: abort
+    L->>A: api.sub_cancel(sub_id)
+    A->>H: cancel(sub_id)
+```
+
+### Frame protocol
+
+Frames travel as a single state assignment, `window.state.orpc_frame = {"id": <sub_id>, "frame": <frame>}`.
+pywebview JSON-encodes the value, propagates it to `pywebview.state` in JS and fires a `change` event.
+
+| `frame.event` | Payload | Meaning on the JS side |
+| --- | --- | --- |
+| `message` | `data: <any>` | one yielded value, pushed onto the iterator queue |
+| `error` | `data: <string>` | the iterator throws an `Error` with that message |
+| `close` | — | the iterator returns `done` |
+
+`hub.close(topic)` and `hub.fail(topic, msg)` drop the subscription on the Python side as they emit the final
+frame. `sub_cancel` covers the other direction: the consumer went away first.
+
+### Push-only state
+
+Not every update needs a subscription. `ClockPusher` assigns `window.state.server_time` once per second and
+the frontend listens with the domain-neutral helpers in `frontend/src/pywebview-state.ts`:
+
+```mermaid
+flowchart LR
+    T["ClockPusher thread<br/>every 1.0 s"] -->|"push_state(window, 'server_time', 'HH:MM:SS UTC')"| W["window.state.server_time"]
+    W -->|"change event {key, value}"| D["pywebview-state dispatcher"]
+    D --> L1["onStateChange('server_time', ...)"]
+    W -->|"read once on mount"| L2["readState('server_time')"]
+```
+
+State keys in use:
+
+| Key | Writer | Reader |
+| --- | --- | --- |
+| `orpc_frame` | `SubscriptionHub._broadcast` | `PywebviewLink` |
+| `server_time` | `ClockPusher._loop` | `App.tsx` via `onStateChange` |
+
+### Keeping the two sides in step
+
+1. A procedure exists in `frontend/src/rpc/contract.ts` and as a method on `src/presentation/api.py` with the
+   same name.
+2. Inputs are validated by the pydantic models in `src/domain/models/requests.py`; the raised `ValueError`
+   reaches the JS caller as a rejected promise.
+3. Outputs are `model_dump()` of the response models, so the wire keys are `snake_case` and match the Zod
+   schemas in the contract.
+4. A streaming procedure returns `hub.open(topic=...)`; everything else returns a dict.
+
+---
+
+## Build, run, test
+
+```mermaid
+flowchart LR
+    Install["task install"] --> Py["uv sync"]
+    Install --> Fe["bun install"]
+    Py --> Build["task build"]
+    Fe --> Build
+    Build --> BR["task build:rust<br/>cargo build --release<br/>python copy-build.py"]
+    Build --> BF["task build:frontend<br/>tsc -b && vite build → ../dist"]
+    BR --> Native["src/hello_core/_native.pyd<br/>or _native.so"]
+    BF --> Dist["dist/index.html + assets"]
+    Dist --> Run["task dev / task run<br/>uv run main.py"]
+    Native --> Run
+    Dist --> Exe["task build:exe<br/>build-exe.py → PyInstaller"]
+    Native --> Exe
+```
+
+| Task | What it does |
+| --- | --- |
+| `task install` | `uv sync` and `bun install` |
+| `task build` | `build:rust` then `build:frontend` |
+| `task build:rust` | `cargo build --release`, then `copy-build.py` places the library in `src/hello_core/` as `_native.pyd` (Windows) or `_native.so` (Linux/macOS) |
+| `task build:frontend` | `tsc -b && vite build`, output to `dist/` |
+| `task dev` | builds everything, then runs with `APP_DEBUG=1` |
+| `task run` | `uv run main.py` with debug off |
+| `task build:exe` | PyInstaller one-file windowed build |
+| `task test` / `task test:rust` | pytest / `cargo test` |
+| `task lint` / `task typecheck` | ruff and oxlint / `ty` and `tsc` |
+| `task format` | `ruff format`, `cargo fmt`, `oxlint --fix` |
+| `task clean` | removes build artifacts, `dist/` and the copied native module |
+
+### Tests
+
+`tests/` runs against the real container, so the suite exercises whichever backend is available:
+
+| File | Covers |
+| --- | --- |
+| `test_domain_models.py` | pydantic models and enum serialisation |
+| `test_services.py` | application services with fake repositories |
+| `test_python_repositories.py` | the pure-Python fallback |
+| `test_rust_wrapper.py`, `test_rust_repositories.py` | the PyO3 module and its adapters (skipped without it) |
+| `test_backend_parity.py` | Rust and Python answers for the same input (skipped without the Rust core) |
+| `test_api.py` | the exposed `Api` surface, including the subscription handshake |
+| `test_orpc_protocol.py` | `SubscriptionHub`, `wait_ready`/`cancel`, the clock push, input validation |
+| `test_container.py` | backend selection and factory wiring |
 
 ```bash
-task build:rust
+task test                                   # uv run pytest tests/ -v
+uv run pytest tests/test_backend_parity.py -q   # only the Rust-vs-Python comparison
 ```
 
-**"Task not found"**
+Without a built Rust core the suite reports the Rust-specific tests as skipped and everything else must pass.
 
-- Install Task: https://taskfile.dev/installation/
-- Windows: `choco install go-task`
+---
 
-**"cargo not found"**
-
-- Install Rust from https://rustup.rs/
-
-**"bun not found"**
-
-- Install bun from https://bun.sh/
-
-**"uv not found"**
-
-```powershell
-irm https://astral.sh/uv/install.ps1 | iex
-```
-
-## Build for Distribution
-
-Package as a standalone executable:
+## Packaging a standalone build
 
 ```bash
 task build:exe
 ```
 
-This creates `hello-world.exe` that bundles:
+`build-exe.py` runs PyInstaller with `--onefile --windowed`, bundles `dist/` next to `main.py`, collects
+`webview` and `pythonnet`, and applies `icon.ico`. `sys.stdout` is `None` in a windowed build, so the startup
+`print` calls become no-ops; nothing in the app depends on console output.
 
-- ✅ Python runtime embedded
-- ✅ All dependencies (pywebview, pystray, etc.)
-- ✅ React frontend
-- ✅ Rust core (if available)
-- ✅ **No Python installation needed!**
+---
 
-Simply distribute the `.exe` file.
+## Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| `[!] Rust core not found, using pure Python` right after `task build:rust` | The library was not copied under the name Python imports. `copy-build.py` must produce `_native.pyd` on Windows and `_native.so` on Linux/macOS |
+| `React frontend not found!` | `dist/index.html` is missing — run `task build:frontend` |
+| `pywebview.api has no method "x"` | The contract and the `Api` class disagree on a procedure name |
+| A stream never yields | The procedure did not return `hub.open(...)`, or nothing called `wait_ready` / `publish` |
+| A stream never ends | Nothing called `hub.close(topic)` or `hub.fail(topic, msg)` |
+| First stream frame is missing | The publisher skipped `wait_ready(topic)`; it is the signal that the JS handler exists |
+| `task dev` shows a blank window | DevTools are off in `task run`; use `task dev` (or `APP_DEBUG=1`) to inspect it |
+
+---
+
+## Known limitations
+
+- **The demo is a single window.** `close_app` destroys `webview.windows[0]`, and the tray menu assumes the
+  same window.
+- **The tray icon is best-effort.** `create_tray_icon` catches import and platform errors and continues
+  without a tray; `show_notification` then reports `success: false` instead of pretending it worked.
+- **`messages_sent` in the Rust state snapshot stays at 0.** Formatting a greeting is pure, so nothing
+  increments that field; it is kept in `AppState` so the snapshot shape is stable.
+- **`build-exe.py` targets Windows.** It produces a `.exe` and collects `pythonnet`, which pywebview needs for
+  the WebView2 backend. `pythonnet` and `clr_loader` are declared for every platform because
+  `pyproject.toml` has no platform markers.
+- **The JS API is trusted.** Everything exposed through `window.pywebview.api` runs with the app's full
+  privileges; this template has no permission layer, and the window loads local files only.
+- **`orpc-pywebview.md`** is a longer, project-independent guide to the same protocol. Where it and the code
+  differ, the code is authoritative: this app uses `snake_case` wire keys, while the guide shows a
+  `model_dump(by_alias=True)` camelCase variant.
