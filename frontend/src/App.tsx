@@ -13,6 +13,19 @@ import {
   useShowNotification,
   useSystemInfo,
 } from "./queries";
+import {
+  AddIcon,
+  AppMarkIcon,
+  BellIcon,
+  CalculatorIcon,
+  ChartIcon,
+  ClockIcon,
+  InfoIcon,
+  PowerIcon,
+  SendIcon,
+  TextIcon,
+  WarningIcon,
+} from "./ui/icons";
 
 function App() {
   const [message, setMessage] = useState("Connecting to Python backend...");
@@ -42,7 +55,7 @@ function App() {
     statsMutation.isPending;
 
   const rustAvailable = rustInfoQuery.data?.available ?? false;
-  const backendLabel = rustAvailable ? "Rust 🦀" : "Python 🐍";
+  const backendLabel = rustAvailable ? "Rust" : "Python";
 
   // Shared sink for backend state snapshots: both the read-only greeting
   // and the counter increment return one, and the Rust State line should
@@ -245,74 +258,169 @@ function App() {
 
   if (rustInfoQuery.isError) {
     return (
-      <div className="container">
-        <div className="message">
-          <pre>Error initializing: {String(rustInfoQuery.error)}</pre>
-        </div>
+      <div className="app">
+        <main className="page page--message">
+          <div className="infobar" role="alert">
+            <WarningIcon className="infobar__icon" width={20} height={20} />
+            <div className="infobar__content">
+              <p className="infobar__title">Could not reach the backend</p>
+              <pre className="infobar__body">
+                Error initializing: {String(rustInfoQuery.error)}
+              </pre>
+            </div>
+          </div>
+        </main>
       </div>
     );
   }
 
   return (
-    <div className="container">
-      <div className="header">
-        <h1>🚀 Hello World Desktop App</h1>
-        <div className="rust-badge">
-          {rustAvailable ? "🦀 Rust Enabled" : "🐍 Python Only"}
-        </div>
-        {counter !== null && (
-          <div className="rust-badge">Clicks: {counter}</div>
+    <div className="app">
+      <main className="page">
+        <header className="page__head">
+          <div className="page__identity">
+            <span className="page__mark">
+              <AppMarkIcon width={32} height={32} />
+            </span>
+            <h1 className="page__title">Hello World Desktop App</h1>
+          </div>
+          <div className="badges">
+            <span className="badge badge--accent">
+              <span className="badge__dot" aria-hidden="true" />
+              {rustAvailable ? "Rust Enabled" : "Python Only"}
+            </span>
+            {counter !== null && (
+              <span className="badge">Clicks: {counter}</span>
+            )}
+            {serverTime && (
+              <span className="badge badge--mono">
+                <ClockIcon width={12} height={12} />
+                {serverTime}
+              </span>
+            )}
+          </div>
+        </header>
+
+        <section className="card" aria-labelledby="response-title">
+          <div className="card__head">
+            <h2 className="card__title" id="response-title">
+              Backend response
+            </h2>
+            {loading && <span className="ring" aria-hidden="true" />}
+          </div>
+          <div className="message" aria-live="polite">
+            <pre>{message}</pre>
+          </div>
+        </section>
+
+        <section className="card" aria-labelledby="actions-title">
+          <div className="card__head">
+            <h2 className="card__title" id="actions-title">
+              Actions
+            </h2>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--accent"
+              onClick={callPython}
+              disabled={loading}
+            >
+              <SendIcon />
+              <span>Call Backend</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={incrementCounter}
+              disabled={loading}
+            >
+              <AddIcon />
+              <span>Increment Counter</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={testFibonacci}
+              disabled={loading}
+            >
+              <CalculatorIcon />
+              <span>Fibonacci(35)</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={testAnalyze}
+              disabled={loading}
+            >
+              <TextIcon />
+              <span>Analyze Text</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={testStats}
+              disabled={loading}
+            >
+              <ChartIcon />
+              <span>Statistics</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={showSystemInfo}
+              disabled={loading}
+            >
+              <InfoIcon />
+              <span>System Info</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={showNotification}
+              disabled={loading}
+            >
+              <BellIcon />
+              <span>Notification</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn--critical"
+              onClick={closeApp}
+              disabled={loading}
+            >
+              <PowerIcon />
+              <span>Close App</span>
+            </button>
+          </div>
+        </section>
+
+        {stats && (
+          <section className="card" aria-labelledby="state-title">
+            <div className="card__head">
+              <h2 className="card__title" id="state-title">
+                Backend state
+              </h2>
+            </div>
+            <div className="stats">
+              <code>{stats}</code>
+            </div>
+          </section>
         )}
-        {serverTime && (
-          <div className="rust-badge time-badge">🕐 {serverTime}</div>
-        )}
-      </div>
 
-      <div className="message">
-        <pre>{message}</pre>
-      </div>
-
-      <div className="button-grid">
-        <button onClick={callPython} disabled={loading}>
-          📞 Call Backend
-        </button>
-        <button onClick={incrementCounter} disabled={loading}>
-          ➕ Increment Counter
-        </button>
-        <button onClick={testFibonacci} disabled={loading}>
-          🔢 Fibonacci(35)
-        </button>
-        <button onClick={testAnalyze} disabled={loading}>
-          📊 Analyze Text
-        </button>
-        <button onClick={testStats} disabled={loading}>
-          📈 Statistics
-        </button>
-        <button onClick={showSystemInfo} disabled={loading}>
-          💻 System Info
-        </button>
-        <button onClick={showNotification} disabled={loading}>
-          🔔 Notification
-        </button>
-        <button onClick={closeApp} disabled={loading} className="danger">
-          ❌ Close App
-        </button>
-      </div>
-
-      {stats && (
-        <div className="stats">
-          <code>{stats}</code>
-        </div>
-      )}
-
-      <div className="info">
-        <strong>Architecture:</strong> React + TypeScript + Vite + Python + Rust
-        (PyO3)
-        <br />
-        Current backend: <strong>{backendLabel}</strong>
-        <br />
-        <small>Check the system tray for the app icon!</small>
-      </div>
+        <footer className="footer">
+          <p>
+            <strong>Architecture:</strong> React + TypeScript + Vite + Python +
+            Rust (PyO3)
+          </p>
+          <p>
+            Current backend: <strong>{backendLabel}</strong>
+          </p>
+          <p className="footer__hint">
+            Check the system tray for the app icon!
+          </p>
+        </footer>
+      </main>
     </div>
   );
 }

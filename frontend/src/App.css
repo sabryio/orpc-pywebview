@@ -1,127 +1,427 @@
-.container {
-  text-align: center;
-  background: rgba(255, 255, 255, 0.1);
-  padding: 40px;
-  border-radius: 20px;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-  max-width: 800px;
+/**
+ * WinUI 3 surface styling for the desktop shell.
+ *
+ * Layout: a single centred page column on a Mica backdrop, with a page header
+ * (Title 28 semibold + status badges) above stacked 8px-radius cards. Controls
+ * follow the Fluent control metrics: 4px radius, 34px min height, 1px stroke
+ * with a darker bottom edge, hover/pressed fills, a two-tone focus rect, and
+ * 150–250ms motion on the standard Fluent curve.
+ *
+ * Everything is logical-property based (padding-inline, margin-inline-start,
+ * text-align: start), so the same sheet serves LTR and RTL without a mirror
+ * stylesheet.
+ */
+
+.app {
+  display: flex;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 28px 24px 40px;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   width: 100%;
+  max-width: 760px;
+  /* Fill the window so the footer note settles at the bottom edge instead of
+     floating under the last card. */
+  min-height: calc(100vh - 68px);
 }
 
-.header {
-  margin-bottom: 20px;
+/* ── Page header ─────────────────────────────────────────────────────────── */
+
+.page__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding-block: 4px 8px;
 }
 
-h1 {
-  font-size: 2.5em;
-  margin-bottom: 10px;
-  text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+.page__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 
-.rust-badge {
-  display: inline-block;
-  background: rgba(255, 255, 255, 0.2);
-  padding: 5px 15px;
-  border-radius: 20px;
-  font-size: 0.9em;
-  margin-bottom: 10px;
+.page__mark {
+  display: inline-flex;
+  flex: none;
+  border-radius: 6px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
 }
 
-.time-badge {
-  font-family: 'Courier New', Courier, monospace;
-  margin-left: 10px;
-}
-
-.message {
-  font-size: 1.1em;
-  margin: 20px 0;
-  padding: 20px;
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 10px;
-  min-height: 120px;
-  line-height: 1.6;
-  overflow-x: auto;
-}
-
-.message pre {
+.page__title {
   margin: 0;
-  white-space: pre-wrap;
-  word-wrap: break-word;
-  font-family: 'Courier New', Courier, monospace;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 36px;
+  text-align: start;
 }
 
-.button-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-  margin: 20px 0;
+/* ── Status badges ───────────────────────────────────────────────────────── */
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-button {
-  font-size: 1em;
-  padding: 12px 20px;
-  border: none;
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding-inline: 10px;
+  border: 1px solid var(--card-stroke);
+  border-radius: 12px;
+  background: var(--well-fill);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.badge--accent {
+  border-color: var(--accent-soft-stroke);
+  background: var(--accent-soft);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.badge--mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.badge__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* ── Cards ───────────────────────────────────────────────────────────────── */
+
+.card {
+  padding: 16px;
+  border: 1px solid var(--card-stroke);
   border-radius: 8px;
-  background: white;
-  color: #667eea;
+  background: var(--card-fill);
+  box-shadow:
+    var(--card-shadow),
+    inset 0 1px 0 var(--card-highlight);
+  backdrop-filter: blur(30px) saturate(120%);
+  animation: fluent-enter var(--duration-slow) var(--ease-decelerate) both;
+}
+
+.card:nth-of-type(2) {
+  animation-delay: 30ms;
+}
+
+.card:nth-of-type(3) {
+  animation-delay: 60ms;
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-end: 12px;
+}
+
+.card__title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: start;
+}
+
+/* Indeterminate progress ring, used while a call is in flight. */
+.ring {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--ring-track);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: fluent-spin 1s linear infinite;
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────── */
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(164px, 1fr));
+  gap: 8px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--control-stroke);
+  border-bottom-color: var(--control-stroke-bottom);
+  border-radius: 4px;
+  background: var(--control-fill);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: start;
   cursor: pointer;
-  font-weight: bold;
-  transition: all 0.3s ease;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-standard);
 }
 
-button:hover:not(:disabled) {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+.btn > svg {
+  flex: none;
+  color: var(--text-secondary);
 }
 
-button:active:not(:disabled) {
-  transform: translateY(0);
+.btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.btn:hover:not(:disabled) {
+  background: var(--control-fill-hover);
 }
 
-button.danger {
-  background: #e74c3c;
-  color: white;
+.btn:active:not(:disabled) {
+  background: var(--control-fill-pressed);
+  color: var(--text-secondary);
 }
 
-button.danger:hover:not(:disabled) {
-  background: #c0392b;
+.btn:active:not(:disabled) > svg {
+  color: var(--text-tertiary);
 }
+
+.btn:focus-visible {
+  outline: 2px solid var(--focus-inner);
+  outline-offset: 1px;
+}
+
+.btn:disabled {
+  border-color: var(--card-stroke);
+  background: var(--control-fill-disabled);
+  color: var(--control-text-disabled);
+  cursor: default;
+}
+
+.btn:disabled > svg {
+  color: var(--control-text-disabled);
+}
+
+/* Accent (primary) button — #0067C0 with white text. */
+.btn--accent {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-weight: 600;
+}
+
+.btn--accent > svg {
+  color: var(--accent-on);
+}
+
+.btn--accent:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn--accent:active:not(:disabled) {
+  background: var(--accent-pressed);
+  color: var(--accent-on);
+}
+
+.btn--accent:active:not(:disabled) > svg {
+  color: var(--accent-on);
+}
+
+.btn--accent:disabled {
+  border-color: var(--card-stroke);
+  background: var(--control-fill-disabled);
+  color: var(--control-text-disabled);
+}
+
+.btn--accent:disabled > svg {
+  color: var(--control-text-disabled);
+}
+
+/* Destructive button — critical text on the standard fill, tinted on hover. */
+.btn--critical {
+  border-color: var(--critical-stroke);
+  color: var(--critical);
+}
+
+.btn--critical > svg {
+  color: var(--critical);
+}
+
+.btn--critical:hover:not(:disabled) {
+  background: var(--critical-soft);
+}
+
+.btn--critical:active:not(:disabled) {
+  background: var(--critical-soft-pressed);
+  color: var(--critical);
+}
+
+.btn--critical:disabled {
+  border-color: var(--card-stroke);
+  color: var(--control-text-disabled);
+}
+
+.btn--critical:disabled > svg {
+  color: var(--control-text-disabled);
+}
+
+/* ── Backend state ───────────────────────────────────────────────────────── */
 
 .stats {
-  background: rgba(0, 0, 0, 0.2);
-  padding: 10px;
-  border-radius: 5px;
-  margin-top: 10px;
-  font-size: 0.9em;
+  padding: 10px 12px;
+  border: 1px solid var(--card-stroke);
+  border-radius: 4px;
+  background: var(--well-fill);
 }
 
 .stats code {
-  font-family: 'Courier New', Courier, monospace;
+  display: block;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
 
-.info {
-  margin-top: 20px;
-  font-size: 0.85em;
-  opacity: 0.9;
-  line-height: 1.8;
+/* ── Footer ──────────────────────────────────────────────────────────────── */
+
+.footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-block-start: auto;
+  padding: 12px 2px 0;
+  border-block-start: 1px solid var(--divider);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
 }
 
-@media (max-width: 768px) {
-  .container {
-    padding: 20px;
+.footer p {
+  margin: 0;
+  text-align: start;
+}
+
+.footer strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.footer__hint {
+  color: var(--text-tertiary);
+}
+
+/* ── Error state — InfoBar ───────────────────────────────────────────────── */
+
+/* The error view is the only content in the window, so it sits centred. */
+.page--message {
+  justify-content: center;
+  max-width: 560px;
+}
+
+.infobar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--critical-stroke);
+  border-radius: 4px;
+  background: var(--critical-soft);
+  animation: fluent-enter var(--duration-slow) var(--ease-decelerate) both;
+}
+
+.infobar__icon {
+  flex: none;
+  color: var(--critical);
+  margin-block-start: 1px;
+}
+
+.infobar__content {
+  min-width: 0;
+}
+
+.infobar__title {
+  margin: 0 0 4px;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.infobar__body {
+  margin: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── Motion ──────────────────────────────────────────────────────────────── */
+
+@keyframes fluent-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 
-  h1 {
-    font-size: 1.8em;
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fluent-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Compact window ──────────────────────────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .app {
+    padding: 20px 16px 32px;
   }
 
-  .button-grid {
+  .page__title {
+    font-size: 22px;
+    line-height: 30px;
+  }
+
+  .actions {
     grid-template-columns: 1fr;
   }
 }
