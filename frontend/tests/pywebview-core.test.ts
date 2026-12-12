@@ -2,18 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 
+import type { ClientContext, ClientOptions } from "@orpc/client";
+
 import {
   BridgeMethodError,
   BridgeNotReadyError,
+  BridgeProtocolError,
   BridgeTimeoutError,
   callMethod,
   createFrameSource,
   isSubscriptionDescriptor,
+  rejectMalformedDescriptor,
   resolveApi,
   resolveMethodName,
   subscriptionId,
 } from "../src/rpc/pywebview-core.ts";
 import type { BridgeApi, SubscribeState } from "../src/rpc/pywebview-core.ts";
+import { PywebviewLink } from "../src/rpc/link.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -163,17 +168,68 @@ test("does not mistake ordinary payloads for a stream", () => {
   assert.equal(isSubscriptionDescriptor({ subscription: "abc" }), false);
 });
 
-test("still accepts the legacy __sub__ marker, and can be told not to", () => {
-  assert.equal(isSubscriptionDescriptor({ __sub__: "abc" }), true);
-  assert.equal(subscriptionId({ __sub__: "abc" }), "abc");
-  assert.equal(isSubscriptionDescriptor({ __sub__: "abc" }, { legacySubKey: null }), false);
+test("rejects the removed legacy __sub__ marker with a clear error", () => {
+  // The marker of the first protocol version is gone: it is never accepted.
+  assert.equal(isSubscriptionDescriptor({ __sub__: "abc" }), false);
+  assert.throws(
+    () => rejectMalformedDescriptor({ __sub__: "abc" }),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeProtocolError);
+      assert.match((error as Error).message, /removed legacy descriptor/);
+      assert.match((error as Error).message, /"\$orpc": "subscription"/);
+      return true;
+    },
+  );
+});
+
+test("rejects every other shape that reaches for the subscription namespace", () => {
+  assert.throws(
+    () => rejectMalformedDescriptor({ $orpc: "subscription" }),
+    BridgeProtocolError,
+  );
+  assert.throws(
+    () => rejectMalformedDescriptor({ $orpc: "subscription", id: 1 }),
+    BridgeProtocolError,
+  );
+  assert.throws(
+    () => rejectMalformedDescriptor({ $orpc: "other", id: "abc" }),
+    BridgeProtocolError,
+  );
+  // Ordinary results and the accepted descriptor pass straight through.
+  assert.doesNotThrow(() => rejectMalformedDescriptor({ message: "hi", count: 1 }));
+  assert.doesNotThrow(() => rejectMalformedDescriptor({ $orpc: "subscription", id: "abc" }));
+  assert.doesNotThrow(() => rejectMalformedDescriptor("plain value"));
+  assert.doesNotThrow(() => rejectMalformedDescriptor(null));
 });
 
 test("recognises a custom descriptor shape", () => {
-  const shape = { subKey: "$stream", subValue: "yes", legacySubKey: null };
+  const shape = { subKey: "$stream", subValue: "yes" };
   assert.equal(isSubscriptionDescriptor({ $stream: "yes", id: "abc" }, shape), true);
   assert.equal(isSubscriptionDescriptor({ $orpc: "subscription", id: "abc" }, shape), false);
   assert.equal(isSubscriptionDescriptor({ __sub__: "abc" }, shape), false);
+  assert.throws(
+    () => rejectMalformedDescriptor({ __sub__: "abc" }, shape),
+    BridgeProtocolError,
+  );
+});
+
+test("PywebviewLink fails loudly on a legacy descriptor and passes a value through", async () => {
+  const { api } = createApi({
+    ping: () => "pong",
+    legacy_stream: () => ({ __sub__: "abc" }),
+  });
+  const link = new PywebviewLink({ getApi: () => api, retry: false });
+  const options = {} as ClientOptions<ClientContext>;
+
+  assert.equal(await link.call(["ping"], undefined, options), "pong");
+  await assert.rejects(
+    () => link.call(["legacy_stream"], undefined, options),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeProtocolError);
+      assert.match((error as Error).message, /__sub__/);
+      return true;
+    },
+  );
 });
 
 test("passes a null input through instead of dropping it", async () => {

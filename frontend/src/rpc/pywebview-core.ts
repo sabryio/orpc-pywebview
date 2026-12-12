@@ -41,16 +41,16 @@ export interface RetryPolicy {
 /**
  * How a subscription descriptor is recognised.
  *
- * The descriptor is namespaced (`{"$orpc": "subscription", "id": ...}`) so a
+ * The descriptor is namespaced (`{"$orpc": "subscription", "id": "<id>"}`) so a
  * procedure can never be mistaken for a stream because its own payload happens
- * to contain a marker key. `legacySubKey` keeps Python code that still returns
- * the old `{"__sub__": "<id>"}` shape working; set it to null to reject that
- * shape entirely.
+ * to contain a marker key. That namespaced shape is the only accepted one: a
+ * result carrying the removed `{"__sub__": "<id>"}` marker, or a `$orpc` value
+ * other than `"subscription"`, is rejected with a `BridgeProtocolError` instead
+ * of being silently passed on as an ordinary value.
  */
 export interface DescriptorShape {
   subKey?: string;
   subValue?: string;
-  legacySubKey?: string | null;
 }
 
 /** Reported when the sequence numbers of a stream skip a frame. */
@@ -92,7 +92,6 @@ export const DEFAULT_LINK_OPTIONS = {
   frameStateKey: "orpc_frame",
   subKey: "$orpc",
   subValue: "subscription",
-  legacySubKey: "__sub__",
   readyMethod: "sub_ready",
   cancelMethod: "sub_cancel",
   callTimeoutMs: 0,
@@ -125,6 +124,14 @@ export class BridgeMethodError extends Error {
   }
 }
 
+/** Thrown when a procedure result uses a subscription shape the protocol does not accept. */
+export class BridgeProtocolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BridgeProtocolError";
+  }
+}
+
 type Frame =
   | { event: "message"; data: unknown }
   | { event: "error"; data: string }
@@ -154,7 +161,7 @@ export function resolveMethodName(
   return path[path.length - 1] ?? "";
 }
 
-/** True when a procedure result is a subscription descriptor. */
+/** True when a procedure result is the namespaced subscription descriptor. */
 export function isSubscriptionDescriptor(
   value: unknown,
   shape: DescriptorShape = {},
@@ -163,19 +170,56 @@ export function isSubscriptionDescriptor(
   const record = value as Record<string, unknown>;
   const key = shape.subKey ?? DEFAULT_LINK_OPTIONS.subKey;
   const kind = shape.subValue ?? DEFAULT_LINK_OPTIONS.subValue;
-  if (record[key] === kind && typeof record.id === "string") return true;
-
-  const legacy = shape.legacySubKey === undefined ? DEFAULT_LINK_OPTIONS.legacySubKey : shape.legacySubKey;
-  if (legacy && typeof record[legacy] === "string") return true;
-  return false;
+  return record[key] === kind && typeof record.id === "string";
 }
 
 /** Reads the subscription id out of a descriptor. */
-export function subscriptionId(value: unknown, shape: DescriptorShape = {}): string {
+export function subscriptionId(value: unknown): string {
+  return (value as Record<string, unknown>).id as string;
+}
+
+/** Marker of the protocol's first version. Removed: it is rejected, never accepted. */
+const REMOVED_SUB_KEY = "__sub__";
+
+/**
+ * Rejects a result that reaches for the subscription namespace without using
+ * the one accepted shape.
+ *
+ * Call it after `isSubscriptionDescriptor` returned false, before handing the
+ * result back as an ordinary value. A procedure that returns the removed
+ * `{"__sub__": "<id>"}` marker, a `$orpc` value other than `"subscription"`, or
+ * a descriptor without a string `id` is a bug in the bridge, not a value: it
+ * fails here with a message that names the expected shape, instead of surfacing
+ * later as a stream that never starts or a payload nobody expected.
+ */
+export function rejectMalformedDescriptor(
+  value: unknown,
+  shape: DescriptorShape = {},
+): void {
+  if (isSubscriptionDescriptor(value, shape)) return;
+  if (value === null || typeof value !== "object") return;
   const record = value as Record<string, unknown>;
-  const legacy = shape.legacySubKey === undefined ? DEFAULT_LINK_OPTIONS.legacySubKey : shape.legacySubKey;
-  if (legacy && typeof record[legacy] === "string") return record[legacy] as string;
-  return record.id as string;
+  const key = shape.subKey ?? DEFAULT_LINK_OPTIONS.subKey;
+  const kind = shape.subValue ?? DEFAULT_LINK_OPTIONS.subValue;
+
+  if (typeof record[REMOVED_SUB_KEY] === "string") {
+    throw new BridgeProtocolError(
+      `procedure returned the removed legacy descriptor {"__sub__": "<id>"}; ` +
+        `return {"${key}": "${kind}", "id": "<id>"} instead.`,
+    );
+  }
+  if (record[key] === kind) {
+    throw new BridgeProtocolError(
+      `procedure returned {"${key}": "${kind}"} without a string "id", ` +
+        `so it cannot be used as a subscription descriptor.`,
+    );
+  }
+  if (key in record) {
+    throw new BridgeProtocolError(
+      `procedure returned "${key}": ${JSON.stringify(record[key])}; ` +
+        `the only accepted subscription marker is "${kind}".`,
+    );
+  }
 }
 
 function delay(ms: number): Promise<void> {
@@ -271,7 +315,7 @@ export interface FrameSource {
   close(): Promise<void>;
 }
 
-export interface SubscriptionOptions extends DescriptorShape {
+export interface SubscriptionOptions {
   id: string;
   api: BridgeApi;
   subscribeState: SubscribeState;

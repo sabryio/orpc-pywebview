@@ -21,8 +21,7 @@
  *
  * ── Streaming (subscription) procedures ────────────────────────────────────
  * When the Python method returns `{ "$orpc": "subscription", "id": "<id>" }`
- * (or the older `{ "__sub__": "<id>" }` marker, still accepted) the link returns an
- * `AsyncIteratorClass`. Frames arrive over pywebview's shared state channel:
+ * the link returns an `AsyncIteratorClass`. Frames arrive over pywebview's shared state channel:
  * Python assigns `window.state.orpc_frame = {id, seq, frame}` and the link
  * routes each envelope to the iterator that owns `id`.
  *
@@ -39,19 +38,20 @@
 import { AsyncIteratorClass } from "@orpc/client";
 import type { ClientContext, ClientLink, ClientOptions } from "@orpc/client";
 
-import { onStateChange } from "../pywebview-state";
+import { onStateChange } from "../pywebview-state.ts";
 import {
   DEFAULT_LINK_OPTIONS,
   callMethod,
   createFrameSource,
   isSubscriptionDescriptor,
+  rejectMalformedDescriptor,
   resolveApi,
   resolveMethodName,
   subscriptionId,
-} from "./pywebview-core";
-import type { BridgeApi, LinkOptions } from "./pywebview-core";
+} from "./pywebview-core.ts";
+import type { BridgeApi, LinkOptions } from "./pywebview-core.ts";
 
-export type { LinkOptions } from "./pywebview-core";
+export type { LinkOptions } from "./pywebview-core.ts";
 
 /** Reads the API object pywebview injects into the page. */
 const defaultGetApi = (): BridgeApi | undefined =>
@@ -83,13 +83,17 @@ export class PywebviewLink implements ClientLink<ClientContext> {
     const shape = {
       subKey: this.options.subKey,
       subValue: this.options.subValue,
-      legacySubKey: this.options.legacySubKey,
     };
-    if (!isSubscriptionDescriptor(result, shape)) return result;
+    if (!isSubscriptionDescriptor(result, shape)) {
+      // A result that reaches for the subscription namespace in any other shape
+      // (the removed `__sub__` marker, a wrong `$orpc` value, no string `id`)
+      // fails here with a clear error instead of being passed on as a value.
+      rejectMalformedDescriptor(result, shape);
+      return result;
+    }
 
     const source = createFrameSource({
-      ...shape,
-      id: subscriptionId(result, shape),
+      id: subscriptionId(result),
       api,
       subscribeState: this.options.subscribeState ?? onStateChange,
       frameStateKey: this.options.frameStateKey,

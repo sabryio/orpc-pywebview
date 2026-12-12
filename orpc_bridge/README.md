@@ -40,7 +40,6 @@ const link = new PywebviewLink({
   frameStateKey: "rpc_frame",    // default "orpc_frame"
   subKey: "$orpc",               // namespaced stream marker
   subValue: "subscription",
-  legacySubKey: "__sub__",       // also accept the old marker; null disables it
   callTimeoutMs: 30_000,         // 0 = wait forever (default)
   streamReadyTimeoutMs: 15_000,  // 0 = wait forever
   retry: { attempts: 2, delayMs: 100 },

@@ -31,10 +31,6 @@ SUB_DESCRIPTOR_KIND: Final = "subscription"
 #: Key holding the subscription id inside a descriptor.
 SUB_ID_KEY: Final = "id"
 
-#: Marker used by the first version of this protocol. Kept so the JavaScript
-#: link can still recognise descriptors from un-upgraded Python code.
-LEGACY_SUB_DESCRIPTOR: Final = "__sub__"
-
 #: `window.state` key carrying frame envelopes from Python to JavaScript.
 FRAME_STATE_KEY: Final = "orpc_frame"
 

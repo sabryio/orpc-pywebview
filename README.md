@@ -536,9 +536,8 @@ task build:exe
   `pyproject.toml` has no platform markers.
 - **The JS API is trusted.** Everything exposed through `window.pywebview.api` runs with the app's full
   privileges; this template has no permission layer, and the window loads local files only.
-- **`orpc-pywebview.md`** is a longer, project-independent guide to the same protocol. Where it and the code
-  differ, the code is authoritative: this app uses `snake_case` wire keys, while the guide shows a
-  `model_dump(by_alias=True)` camelCase variant.
+- **`orpc-pywebview.md`** is a longer guide to the same protocol, written against this repository's code:
+  same paths, names, options and defaults. Where it and the code ever differ, the code is authoritative.
 - **A stream's terminal frame cannot survive a dead channel.** If the window rejects state writes (the app is
   closing) the subscription is dropped and the JS side sees the stream stop; there is no channel left to
   report it through. A consumer that never confirms readiness is dropped the same way, and the link turns

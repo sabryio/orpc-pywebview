@@ -45,8 +45,11 @@ def main():
         print("   Using pure Python (build Rust core for speed)")
     print()
 
-    # Create API instance with the oRPC subscription hub wired in
-    hub = SubscriptionHub()
+    # Create API instance with the oRPC subscription hub wired in.
+    # The keyword arguments are the package defaults, written out so the wiring
+    # is visible here: keep them in sync with orpc_bridge.hub.DEFAULT_READY_TIMEOUT
+    # (10.0 s) and DEFAULT_MAX_PENDING (1024 frames).
+    hub = SubscriptionHub(ready_timeout=10.0, max_pending=1024)
     api = Api(container, hub)
 
     # Create tray icon
