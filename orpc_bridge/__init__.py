@@ -29,7 +29,7 @@ See ``README.md`` in this directory for the five-step version, and
 """
 
 from .bridge import Bridge
-from .hub import SubscriptionHub, push_state
+from .hub import StateChannel, SubscriptionHub, push_state
 from .protocol import (
     EVENT_CLOSE,
     EVENT_ERROR,
@@ -38,6 +38,12 @@ from .protocol import (
     SUB_DESCRIPTOR,
     SUB_DESCRIPTOR_KIND,
     SUB_ID_KEY,
+    Descriptor,
+    Envelope,
+    Frame,
+    JsonScalar,
+    JsonValue,
+    Reply,
     envelope,
     frame_close,
     frame_error,
@@ -55,6 +61,13 @@ __all__ = [
     "SUB_DESCRIPTOR_KIND",
     "SUB_ID_KEY",
     "Bridge",
+    "Descriptor",
+    "Envelope",
+    "Frame",
+    "JsonScalar",
+    "JsonValue",
+    "Reply",
+    "StateChannel",
     "SubscriptionHub",
     "envelope",
     "frame_close",

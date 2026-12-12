@@ -34,10 +34,15 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Final, Protocol, cast
 
 from .protocol import (
     FRAME_STATE_KEY,
+    Descriptor,
+    Envelope,
+    Frame,
+    JsonValue,
+    Reply,
     envelope,
     frame_close,
     frame_error,
@@ -55,7 +60,20 @@ DEFAULT_READY_TIMEOUT: Final = 10.0
 DEFAULT_MAX_PENDING: Final = 1024
 
 
-def _write_state(window: Any, key: str, value: Any) -> bool:
+class StateChannel(Protocol):
+    """The slice of a pywebview window the hub writes to.
+
+    Only ``state`` is needed, and it is declared read-only because the hub never
+    rebinds it: it assigns properties *on* the state object
+    (``setattr(window.state, key, value)``), which is what makes pywebview's
+    state proxy notice the change and forward it to the page.
+    """
+
+    @property
+    def state(self) -> object: ...
+
+
+def _write_state(window: StateChannel | None, key: str, value: object) -> bool:
     """Assigns a top-level property on the window's shared state object."""
     if window is None:
         return False
@@ -67,7 +85,7 @@ def _write_state(window: Any, key: str, value: Any) -> bool:
     return True
 
 
-def push_state(window: Any, key: str, value: Any) -> bool:
+def push_state(window: StateChannel | None, key: str, value: object) -> bool:
     """Assigns a top-level property on the window's shared state object.
 
     pywebview serialises the value and delivers it to ``pywebview.state`` in
@@ -100,7 +118,7 @@ class _Subscription:
     topic: str
     ready: threading.Event = field(default_factory=threading.Event)
     seq: int = 0
-    pending: list[dict[str, Any]] = field(default_factory=list)
+    pending: list[Envelope] = field(default_factory=list)
     #: A terminal frame is queued but the consumer has not confirmed readiness
     #: yet, so the subscription is only waiting to be flushed.
     closing: bool = False
@@ -125,7 +143,7 @@ class SubscriptionHub:
 
     def __init__(
         self,
-        window: Any = None,
+        window: StateChannel | None = None,
         *,
         ready_timeout: float = DEFAULT_READY_TIMEOUT,
         max_pending: int = DEFAULT_MAX_PENDING,
@@ -139,11 +157,11 @@ class SubscriptionHub:
     # ── window ────────────────────────────────────────────────────────────────
 
     @property
-    def window(self) -> Any:
+    def window(self) -> StateChannel | None:
         """The window the hub currently pushes to (may be None)."""
         return self._window
 
-    def attach(self, window: Any) -> None:
+    def attach(self, window: StateChannel) -> None:
         """Sets or replaces the window the hub pushes to.
 
         Frames queued for already-ready subscriptions are flushed to the new
@@ -163,7 +181,7 @@ class SubscriptionHub:
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
-    def open(self, topic: str) -> dict[str, Any]:
+    def open(self, topic: str) -> Descriptor:
         """Opens a subscription on a topic and returns the link descriptor.
 
         Return this dict directly from a streaming procedure:
@@ -176,7 +194,7 @@ class SubscriptionHub:
             self._subs[sub_id] = _Subscription(sub_id=sub_id, topic=topic)
         return subscription_descriptor(sub_id)
 
-    def mark_ready(self, sub_id: str) -> dict[str, Any]:
+    def mark_ready(self, sub_id: object) -> Reply:
         """Marks a subscription ready and flushes its queued frames.
 
         The link calls this once its frame handler is installed. An unknown or
@@ -237,7 +255,7 @@ class SubscriptionHub:
                 return False
             time.sleep(0.02)
 
-    def cancel(self, sub_id: str) -> dict[str, Any]:
+    def cancel(self, sub_id: object) -> Reply:
         """Drops one subscription. Expose as ``sub_cancel`` for the link.
 
         Releases any ``wait_ready`` waiter for the topic, so a cancelled stream
@@ -253,13 +271,13 @@ class SubscriptionHub:
             sub.ready.set()
         return {"cancelled": True}
 
-    def is_active(self, sub_id: str) -> bool:
+    def is_active(self, sub_id: object) -> bool:
         """True while the subscription is still open and not already finishing."""
         with self._lock:
             sub = self._subs.get(sub_id) if isinstance(sub_id, str) else None
             return sub is not None and not sub.closing
 
-    def pending_frames(self, sub_id: str) -> int:
+    def pending_frames(self, sub_id: object) -> int:
         """Number of frames queued for a subscription that is not ready yet."""
         with self._lock:
             sub = self._subs.get(sub_id) if isinstance(sub_id, str) else None
@@ -282,7 +300,7 @@ class SubscriptionHub:
 
     # ── frame publishing ──────────────────────────────────────────────────────
 
-    def publish(self, topic: str, data: Any) -> None:
+    def publish(self, topic: str, data: object) -> None:
         """Pushes a "message" frame to every subscription watching the topic.
 
         The value must survive JSON encoding — pywebview serialises every state
@@ -294,7 +312,9 @@ class SubscriptionHub:
         if reason is not None:
             self.fail(topic, f"stream value is not JSON-serialisable: {reason}")
             return
-        self._broadcast(topic, frame_message(data))
+        # `data` is arbitrary Python: `unserialisable_reason` just proved it is
+        # a JSON value, which is what a frame may carry.
+        self._broadcast(topic, frame_message(cast("JsonValue", data)))
 
     def fail(self, topic: str, message: str) -> None:
         """Pushes an "error" frame to the topic's subscriptions and drops them."""
@@ -304,7 +324,7 @@ class SubscriptionHub:
         """Pushes a "close" frame to the topic's subscriptions and drops them."""
         self._broadcast(topic, frame_close(), final=True)
 
-    def push(self, key: str, value: Any) -> bool:
+    def push(self, key: str, value: object) -> bool:
         """Writes any top-level state key (non-RPC push). See push_state()."""
         if key == FRAME_STATE_KEY:
             # The hub owns this key: a frame envelope has to look like one, and
@@ -316,7 +336,7 @@ class SubscriptionHub:
 
     # ── internals ─────────────────────────────────────────────────────────────
 
-    def _broadcast(self, topic: str, frame: dict[str, Any], final: bool = False) -> None:
+    def _broadcast(self, topic: str, frame: Frame, final: bool = False) -> None:
         """Pushes a frame to the topic's subscriptions.
 
         ``final`` marks a terminal frame (close/error). oRPC's contract is one
@@ -330,7 +350,7 @@ class SubscriptionHub:
         for sub in targets:
             self._send(sub, frame, final)
 
-    def _send(self, sub: _Subscription, frame: dict[str, Any], final: bool) -> None:
+    def _send(self, sub: _Subscription, frame: Frame, final: bool) -> None:
         """Queues or writes one frame to one subscription.
 
         The subscription's send lock is held across the sequence number, the
@@ -340,8 +360,8 @@ class SubscriptionHub:
         """
         deliver = False
         queue = False
-        env: dict[str, Any] | None = None
-        window: Any = None
+        env: Envelope | None = None
+        window: StateChannel | None = None
 
         with sub.send_lock:
             with self._lock:
@@ -388,7 +408,7 @@ class SubscriptionHub:
             ):
                 self._drop_undeliverable(sub.sub_id)
 
-    def _flush(self, sub: _Subscription, window: Any) -> bool:
+    def _flush(self, sub: _Subscription, window: StateChannel) -> bool:
         """Writes a subscription's queued frames in order, then forgets it if
         its terminal frame was among them.
 

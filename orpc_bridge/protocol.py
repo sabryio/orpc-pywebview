@@ -21,12 +21,15 @@ accepts ``NaN``/``Infinity`` and writes tokens ``JSON.parse`` rejects: a value
 like that does not fail where it is produced, it fails in the page, after the
 callback that would settle the promise has already been removed — the call hangs
 and the frame is lost. Refusing it here turns both into an ordinary error.
+
+The aliases below describe those shapes once, so the bridge, the hub and the
+link's Python-side stand-ins all agree on what a frame is.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Final
+from typing import Final, TypeAlias
 
 #: Key in a procedure's return value that marks it as a subscription. Namespaced
 #: so a procedure can never be mistaken for a stream because its own payload
@@ -49,48 +52,69 @@ EVENT_MESSAGE: Final = "message"
 EVENT_ERROR: Final = "error"
 EVENT_CLOSE: Final = "close"
 
+#: One JSON value: what ``json.dumps``/``JSON.parse`` can round-trip.
+JsonScalar: TypeAlias = str | int | float | bool | None
+JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
-def frame_message(data: Any) -> dict[str, Any]:
+#: One frame: the smallest unit the link hands to a subscription's consumer.
+Frame: TypeAlias = dict[str, JsonValue]
+
+#: One frame plus the subscription id and sequence number that route it.
+Envelope: TypeAlias = dict[str, JsonValue]
+
+#: What a streaming procedure returns so the link can open its iterator. Every
+#: value is a string, which is what makes ``descriptor[SUB_ID_KEY]`` usable as
+#: an id without a cast.
+Descriptor: TypeAlias = dict[str, str]
+
+#: The answer a protocol handler (``sub_ready``/``sub_cancel``) gives the link.
+Reply: TypeAlias = dict[str, JsonValue]
+
+
+def frame_message(data: JsonValue) -> Frame:
     """Builds a frame carrying one yielded value."""
     return {"event": EVENT_MESSAGE, "data": data}
 
 
-def frame_error(message: str) -> dict[str, Any]:
+def frame_error(message: str) -> Frame:
     """Builds a frame reporting a stream failure."""
     return {"event": EVENT_ERROR, "data": message}
 
 
-def frame_close() -> dict[str, Any]:
+def frame_close() -> Frame:
     """Builds a frame reporting normal stream completion."""
     return {"event": EVENT_CLOSE}
 
 
-def envelope(sub_id: str, seq: int, frame: dict[str, Any]) -> dict[str, Any]:
+def envelope(sub_id: str, seq: int, frame: Frame) -> Envelope:
     """Wraps a frame in the envelope the link routes by subscription id."""
     return {"id": sub_id, SEQ_KEY: seq, "frame": frame}
 
 
-def subscription_descriptor(sub_id: str) -> dict[str, Any]:
+def subscription_descriptor(sub_id: str) -> Descriptor:
     """Builds the value a streaming procedure returns to the link."""
     return {SUB_DESCRIPTOR: SUB_DESCRIPTOR_KIND, SUB_ID_KEY: sub_id}
 
 
-def is_descriptor(value: Any) -> bool:
+def is_descriptor(value: object) -> bool:
     """True when a procedure result is a subscription descriptor.
 
     The id must be a non-empty string: an empty id can never be matched by a
     frame, so treating it as a descriptor would hand the consumer a stream that
     waits for frames nobody can address.
     """
+    if not isinstance(value, dict):
+        return False
+    candidate: dict[object, object] = value
+    sub_id = candidate.get(SUB_ID_KEY)
     return (
-        isinstance(value, dict)
-        and value.get(SUB_DESCRIPTOR) == SUB_DESCRIPTOR_KIND
-        and isinstance(value.get(SUB_ID_KEY), str)
-        and bool(value[SUB_ID_KEY].strip())
+        candidate.get(SUB_DESCRIPTOR) == SUB_DESCRIPTOR_KIND
+        and isinstance(sub_id, str)
+        and bool(sub_id.strip())
     )
 
 
-def unserialisable_reason(value: Any) -> str | None:
+def unserialisable_reason(value: object) -> str | None:
     """Explains why ``value`` cannot cross the bridge, or None when it can.
 
     pywebview encodes every payload with ``json.dumps`` and decodes it with

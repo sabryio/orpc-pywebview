@@ -43,14 +43,17 @@ import threading
 import types
 import uuid
 from collections.abc import Callable, Iterator
-from typing import Any, Final, TypeVar
+from typing import TYPE_CHECKING, Final, ParamSpec, Protocol, TypeVar, cast, overload
 
-from .hub import SubscriptionHub
-from .protocol import SUB_ID_KEY, unserialisable_reason
+from .hub import StateChannel, SubscriptionHub
+from .protocol import SUB_ID_KEY, Descriptor, Reply, unserialisable_reason
 
 logger = logging.getLogger(__name__)
 
-F = TypeVar("F", bound=Callable[..., Any])
+F = TypeVar("F", bound=Callable[..., object])
+P = ParamSpec("P")
+R = TypeVar("R")
+R_co = TypeVar("R_co", covariant=True)
 
 #: Names the protocol owns. Registering a procedure under one of them would
 #: replace the handler the link calls, so it is refused at registration time.
@@ -69,9 +72,52 @@ RESERVED_NAMES: Final[frozenset[str]] = frozenset(
 )
 
 
+class Procedure(Protocol):
+    """A procedure as the page calls it: one payload in, one value out."""
+
+    def __call__(self, payload: object = None, /) -> object: ...
+
+
+class NamedCallable(Protocol[P, R_co]):
+    """A callable that carries the name a procedure is registered under.
+
+    ``register``/``procedure``/``stream`` default the procedure name to the
+    function's own ``__name__``, so the decorated callable has to be a function
+    (or something else that carries a name), not merely any callable.
+    """
+
+    __name__: str
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R_co: ...
+
+
+class ProcedureDecorator(Protocol):
+    """What ``@bridge.procedure`` is before it is applied.
+
+    Generic in the decorated function's own signature, so the decorator hands
+    back the same callable type it was given instead of erasing it.
+    """
+
+    def __call__(self, fn: NamedCallable[P, R], /) -> NamedCallable[P, R]: ...
+
+
+class StreamDecorator(Protocol):
+    """What ``@bridge.stream`` is before it is applied.
+
+    A streaming procedure is a generator function, and the decorator returns
+    that same function: the bridge wraps a copy for the page, the original keeps
+    its own signature for Python-side callers and tests.
+    """
+
+    def __call__(self, fn: NamedCallable[P, Iterator[R]], /) -> NamedCallable[P, Iterator[R]]: ...
+
+
 def _python_only(fn: F) -> F:
     """Marks a method as Python-side: pywebview will not expose it to JS."""
-    fn._serializable = False  # type: ignore[attr-defined]
+    # setattr, not `fn._serializable = ...`: the attribute is pywebview's own
+    # convention, invented outside the callable's type, and a static checker
+    # cannot see it. B010's usual advice does not apply here.
+    setattr(fn, "_serializable", False)  # noqa: B010
     return fn
 
 
@@ -80,24 +126,31 @@ class Bridge:
 
     def __init__(self, hub: SubscriptionHub | None = None) -> None:
         self.hub = hub if hub is not None else SubscriptionHub()
-        self._procedures: dict[str, Callable[[Any], Any]] = {}
+        self._procedures: dict[str, Callable[..., object]] = {}
+
+    if TYPE_CHECKING:
+        # `register`/`procedure`/`stream` attach the procedure to the instance,
+        # so a registered name is only knowable at runtime. This declaration
+        # exists for type checkers alone; it is never defined on the class, so
+        # `hasattr` and pywebview's own walk see exactly what they did before.
+        def __getattr__(self, name: str) -> Procedure: ...
 
     # ── window ────────────────────────────────────────────────────────────────
 
     @_python_only
-    def attach_window(self, window: Any) -> None:
+    def attach_window(self, window: StateChannel) -> None:
         """Starts pushing frames to the window. Call after create_window()."""
         self.hub.attach(window)
 
     @_python_only
-    def push(self, key: str, value: Any) -> bool:
+    def push(self, key: str, value: object) -> bool:
         """Writes a non-RPC value to the window's shared state."""
         return self.hub.push(key, value)
 
     # ── registration ──────────────────────────────────────────────────────────
 
     @_python_only
-    def register(self, name: str, fn: Callable[[Any], Any]) -> None:
+    def register(self, name: str, fn: Callable[..., object]) -> None:
         """Exposes ``fn`` as the procedure ``name``.
 
         ``fn`` receives the procedure input (a dict, or None for a procedure
@@ -123,25 +176,56 @@ class Bridge:
         setattr(self, name, self._bind(name, fn))
         self._procedures[name] = fn
 
+    @overload
+    def procedure(
+        self, fn: NamedCallable[P, R], *, name: str | None = None
+    ) -> NamedCallable[P, R]: ...
+
+    @overload
+    def procedure(self, fn: None = None, *, name: str | None = None) -> ProcedureDecorator: ...
+
     @_python_only
-    def procedure(self, fn: F | None = None, *, name: str | None = None) -> Any:
+    def procedure(
+        self, fn: NamedCallable[P, R] | None = None, *, name: str | None = None
+    ) -> NamedCallable[P, R] | ProcedureDecorator:
         """Decorator form of :meth:`register`."""
 
-        def decorate(target: F) -> F:
+        def decorate(target: NamedCallable[P, R]) -> NamedCallable[P, R]:
             self.register(name or target.__name__, target)
             return target
 
-        return decorate(fn) if fn is not None else decorate
+        if fn is not None:
+            return decorate(fn)
+        # `decorate` is a decorator by construction; the cast only names that
+        # for the checker, which cannot match two independently generic
+        # signatures.
+        return cast("ProcedureDecorator", decorate)
+
+    @overload
+    def stream(
+        self, fn: NamedCallable[P, Iterator[R]], *, name: str | None = None
+    ) -> NamedCallable[P, Iterator[R]]: ...
+
+    @overload
+    def stream(self, fn: None = None, *, name: str | None = None) -> StreamDecorator: ...
 
     @_python_only
-    def stream(self, fn: F | None = None, *, name: str | None = None) -> Any:
+    def stream(
+        self, fn: NamedCallable[P, Iterator[R]] | None = None, *, name: str | None = None
+    ) -> NamedCallable[P, Iterator[R]] | StreamDecorator:
         """Decorator: exposes a generator function as a streaming procedure."""
 
-        def decorate(target: F) -> F:
+        def decorate(
+            target: NamedCallable[P, Iterator[R]],
+        ) -> NamedCallable[P, Iterator[R]]:
             self.register(name or target.__name__, self._stream_adapter(target))
             return target
 
-        return decorate(fn) if fn is not None else decorate
+        if fn is not None:
+            return decorate(fn)
+        # Same as `procedure`: the cast names a decorator the checker cannot
+        # match across two independently generic signatures.
+        return cast("StreamDecorator", decorate)
 
     @_python_only
     def names(self) -> list[str]:
@@ -150,17 +234,17 @@ class Bridge:
 
     # ── protocol handlers (called by the JS link) ─────────────────────────────
 
-    def sub_ready(self, sub_id: str) -> dict:
+    def sub_ready(self, sub_id: object) -> Reply:
         """Called by the link once its frame handler is installed."""
         return self.hub.mark_ready(sub_id)
 
-    def sub_cancel(self, sub_id: str) -> dict:
+    def sub_cancel(self, sub_id: object) -> Reply:
         """Called by the link when the iterator is closed or aborted."""
         return self.hub.cancel(sub_id)
 
     # ── internals ─────────────────────────────────────────────────────────────
 
-    def _bind(self, name: str, fn: Callable[[Any], Any]) -> types.MethodType:
+    def _bind(self, name: str, fn: Callable[..., object]) -> types.MethodType:
         """Builds a bound method so pywebview reports the right parameters.
 
         pywebview reads the signature of every exposed callable and drops its
@@ -168,7 +252,7 @@ class Bridge:
         the instance would be reported with the wrong parameter list.
         """
 
-        def call(_self: Any, payload: Any = None) -> Any:
+        def call(_self: object, payload: object = None) -> object:
             try:
                 result = fn(payload)
             except Exception:
@@ -199,8 +283,10 @@ class Bridge:
         call.__name__ = name
         return types.MethodType(call, self)
 
-    def _stream_adapter(self, gen_fn: Callable[[Any], Iterator[Any]]) -> Callable[[Any], Any]:
-        def open_stream(payload: Any = None) -> dict[str, Any]:
+    def _stream_adapter(
+        self, gen_fn: Callable[..., Iterator[object]]
+    ) -> Callable[..., Descriptor]:
+        def open_stream(payload: object = None) -> Descriptor:
             topic = str(uuid.uuid4())
             descriptor = self.hub.open(topic=topic)
             sub_id = descriptor[SUB_ID_KEY]
@@ -218,8 +304,8 @@ class Bridge:
         self,
         sub_id: str,
         topic: str,
-        gen_fn: Callable[[Any], Iterator[Any]],
-        payload: Any,
+        gen_fn: Callable[..., Iterator[object]],
+        payload: object,
     ) -> None:
         """Drains one generator into frames until it ends, fails or is cancelled.
 
@@ -236,7 +322,7 @@ class Bridge:
             self.hub.cancel(sub_id)
             return
 
-        generator: Any = None
+        generator: Iterator[object] | None = None
         try:
             generator = gen_fn(payload)
             for item in generator:
