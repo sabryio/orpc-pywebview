@@ -8,6 +8,7 @@ import {
   useCalculateStats,
   useCloseApp,
   useGetMessage,
+  useIncrementCounter,
   useRustInfo,
   useShowNotification,
   useSystemInfo,
@@ -26,6 +27,7 @@ function App() {
   const systemInfoQuery = useSystemInfo();
 
   const getMessageMutation = useGetMessage();
+  const incrementCounterMutation = useIncrementCounter();
   const analyzeMutation = useAnalyzeText();
   const fibonacciMutation = useCalculateFibonacci();
   const statsMutation = useCalculateStats();
@@ -34,6 +36,7 @@ function App() {
 
   const loading =
     getMessageMutation.isPending ||
+    incrementCounterMutation.isPending ||
     analyzeMutation.isPending ||
     fibonacciMutation.isPending ||
     statsMutation.isPending;
@@ -117,6 +120,18 @@ function App() {
         }
       },
       onError: (error) => setMessage(`Error calling Python: ${error}`),
+    });
+  };
+
+  const incrementCounter = () => {
+    incrementCounterMutation.mutate(undefined, {
+      onSuccess: (result) => {
+        setMessage(
+          `Counter incremented to ${result.count} via ${result.backend}`,
+        );
+        // Badge updates arrive through the watch_counter stream.
+      },
+      onError: (error) => setMessage(`Error: ${error}`),
     });
   };
 
@@ -253,6 +268,9 @@ function App() {
       <div className="button-grid">
         <button onClick={callPython} disabled={loading}>
           📞 Call Backend
+        </button>
+        <button onClick={incrementCounter} disabled={loading}>
+          ➕ Increment Counter
         </button>
         <button onClick={testFibonacci} disabled={loading}>
           🔢 Fibonacci(35)

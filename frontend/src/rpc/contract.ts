@@ -79,10 +79,18 @@ const NotificationOutput = z.object({
   success: z.boolean(),
 });
 
+const CounterOutput = z.object({
+  count: z.number().int(),
+  backend: BackendType,
+});
+
 // ─── Procedures ────────────────────────────────────────────────────────────────
 
-/** Greeting message; increments the backend counter on every call. */
+/** Greeting message; read-only — reports the current counter value. */
 const get_message = oc.output(MessageOutput);
+
+/** Advances the click counter and returns the new value. */
+const increment_counter = oc.output(CounterOutput);
 
 /** Text statistics for the input string. */
 const analyze_text = oc
@@ -108,8 +116,9 @@ const get_rust_info = oc.output(RustInfoOutput);
 /** Live counter value, yielded once for every backend increment.
  *
  * Python returns {"__sub__": id}; the link converts it into an
- * AsyncIterator<number>. Frames are published by CounterBroadcaster each
- * time get_message() increments the backend counter.
+ * AsyncIterator<number>. The current counter is replayed as the first
+ * frame after readiness; later frames are published by CounterBroadcaster
+ * each time increment_counter() advances the backend counter.
  */
 const watch_counter = oc.output(asyncIteratorObject(z.number().int()));
 
@@ -125,6 +134,7 @@ const close_app = oc.output(z.void());
 
 export const contract = {
   get_message,
+  increment_counter,
   analyze_text,
   calculate_fibonacci,
   calculate_stats,

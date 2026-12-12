@@ -14,7 +14,10 @@ class MessageService:
         self._backend_type = backend_type
 
     def get_message(self, name: str = "World") -> MessageResponse:
-        """Generate greeting message with counter.
+        """Generate greeting message from the current counter value.
+
+        Read-only: never mutates state, so the frontend may call it freely
+        (including automatically on startup) without advancing the counter.
 
         Args:
             name: Name to greet
@@ -22,7 +25,7 @@ class MessageService:
         Returns:
             MessageResponse with greeting and metadata
         """
-        count = self._counter_repo.increment()
+        count = self._counter_repo.get_count()
         state = self._counter_repo.get_state()
 
         # Format message based on backend
@@ -44,3 +47,11 @@ class MessageService:
             count=count,
             state=state,
         )
+
+    def increment(self) -> int:
+        """Advance the click counter and return the new value."""
+        return self._counter_repo.increment()
+
+    def current_count(self) -> int:
+        """Read the current counter value without mutating it."""
+        return self._counter_repo.get_count()

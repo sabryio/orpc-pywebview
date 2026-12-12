@@ -40,15 +40,39 @@ class TestApiGetMessage:
         result = api.get_message()
         assert "Hello" in result["message"]
 
-    def test_count_increments(self, api):
+    def test_count_is_stable_across_calls(self, api):
         r1 = api.get_message()
         r2 = api.get_message()
-        assert r2["count"] == r1["count"] + 1
+        assert r2["count"] == r1["count"]
 
     def test_backend_value(self, api):
         result = api.get_message()
         expected = "Rust 🦀" if RUST_AVAILABLE else "Python 🐍"
         assert result["backend"] == expected
+
+
+# ---------------------------------------------------------------------------
+# Counter increment endpoint
+# ---------------------------------------------------------------------------
+
+
+class TestApiIncrementCounter:
+    def test_returns_count_and_backend(self, api):
+        result = api.increment_counter()
+        assert isinstance(result, dict)
+        assert isinstance(result["count"], int)
+        expected = "Rust 🦀" if RUST_AVAILABLE else "Python 🐍"
+        assert result["backend"] == expected
+
+    def test_count_increments(self, api):
+        r1 = api.increment_counter()
+        r2 = api.increment_counter()
+        assert r2["count"] == r1["count"] + 1
+
+    def test_get_message_reports_incremented_count(self, api):
+        incremented = api.increment_counter()
+        message = api.get_message()
+        assert message["count"] == incremented["count"]
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +270,36 @@ class TestApiWatchCounter:
         assert list(descriptor) == ["__sub__"]
         assert isinstance(descriptor["__sub__"], str)
 
-    def test_get_message_streams_counter_frame_to_subscriber(self, container):
+    def _frames_for(self, hub, sub_id: str) -> list[dict]:
+        return [
+            envelope["frame"]
+            for key, envelope in hub.window.state.assignments
+            if key == "orpc_frame" and envelope["id"] == sub_id
+        ]
+
+    def test_replays_current_counter_on_ready(self, container):
+        import time as _time
+
+        from tests.test_orpc_protocol import RecordingState
+
+        hub = SubscriptionHub()
+        hub.attach(RecordingState.Window())
+        api = Api(container, hub)
+        api.attach_window(hub.window)
+
+        current = api.get_message()["count"]
+        descriptor = api.watch_counter()
+        api.sub_ready(descriptor["__sub__"])
+
+        deadline = _time.monotonic() + 2.0
+        frames = self._frames_for(hub, descriptor["__sub__"])
+        while _time.monotonic() < deadline and not frames:
+            _time.sleep(0.05)
+            frames = self._frames_for(hub, descriptor["__sub__"])
+
+        assert frames == [{"event": "message", "data": current}]
+
+    def test_increment_streams_counter_frame_to_subscriber(self, container):
         from tests.test_orpc_protocol import RecordingState
 
         hub = SubscriptionHub()
@@ -255,15 +308,11 @@ class TestApiWatchCounter:
         api.attach_window(hub.window)
 
         descriptor = api.watch_counter()
-        result = api.get_message()
+        api.sub_ready(descriptor["__sub__"])
+        result = api.increment_counter()
 
-        frames = [
-            envelope
-            for key, envelope in hub.window.state.assignments
-            if key == "orpc_frame" and envelope["id"] == descriptor["__sub__"]
-        ]
-        assert len(frames) == 1
-        assert frames[0]["frame"] == {"event": "message", "data": result["count"]}
+        frames = self._frames_for(hub, descriptor["__sub__"])
+        assert {"event": "message", "data": result["count"]} in frames
 
     def test_cancelled_subscription_is_not_broadcast_to(self, container):
         from tests.test_orpc_protocol import RecordingState
@@ -274,8 +323,9 @@ class TestApiWatchCounter:
         api.attach_window(hub.window)
 
         descriptor = api.watch_counter()
+        api.sub_ready(descriptor["__sub__"])
         api.sub_cancel(descriptor["__sub__"])
-        api.get_message()
+        api.increment_counter()
 
         counter_frames = [
             envelope for key, envelope in hub.window.state.assignments if key == "orpc_frame"

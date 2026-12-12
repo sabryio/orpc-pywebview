@@ -28,9 +28,14 @@ export function useSystemInfo() {
 // Mutations — procedures invoked on demand
 // ---------------------------------------------------------------------------
 
-/** Get greeting message (increments counter on backend). */
+/** Get greeting message (read-only; does not touch the counter). */
 export function useGetMessage() {
   return useMutation(orpc.get_message.mutationOptions());
+}
+
+/** Increment the backend click counter and return the new value. */
+export function useIncrementCounter() {
+  return useMutation(orpc.increment_counter.mutationOptions());
 }
 
 /** Analyze text for word/character/line statistics. */

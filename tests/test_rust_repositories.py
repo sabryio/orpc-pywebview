@@ -41,6 +41,13 @@ class TestRustCounterRepository:
         assert repo.increment() == 2
         assert repo.increment() == 3
 
+    def test_get_count_reads_without_mutating(self, rust_core_instance):
+        repo = RustCounterRepository(rust_core_instance)
+        assert repo.get_count() == 0
+        repo.increment()
+        assert repo.get_count() == 1
+        assert repo.get_count() == 1  # read is idempotent
+
     def test_get_state_returns_dict(self, rust_core_instance):
         repo = RustCounterRepository(rust_core_instance)
         repo.increment()

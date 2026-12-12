@@ -22,6 +22,10 @@ class RustCounterRepository(ICounterRepository):
     def increment(self) -> int:
         return self._core.increment_counter()
 
+    def get_count(self) -> int:
+        state = self._core.get_state()
+        return state.counter if state is not None else 0
+
     def get_state(self) -> dict[str, Any] | None:
         result = self._core.get_state()
         return result.model_dump() if result is not None else None

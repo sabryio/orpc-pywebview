@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from .orpc_bridge import SubscriptionHub, push_state
@@ -32,13 +33,16 @@ class CounterBroadcaster:
     carrying the new counter value. Topics whose subscription was cancelled
     are pruned on broadcast, so the set never outlives its consumers.
 
-    Event-driven pushes need no wait_ready() dance: frames are only produced
-    on user-triggered increments, long after the JS link installed its frame
-    handler and confirmed readiness.
+    Replay on subscribe: subscribe() also schedules one publish of the
+    current counter value, delivered only after the JS link confirmed
+    readiness (hub.wait_ready). A freshly loaded or refreshed UI therefore
+    shows the persisted backend counter immediately, without waiting for
+    the next increment.
     """
 
-    def __init__(self, hub: SubscriptionHub) -> None:
+    def __init__(self, hub: SubscriptionHub, count_reader: Callable[[], int]) -> None:
         self._hub = hub
+        self._count_reader = count_reader
         self._lock = threading.Lock()
         self._topics: set[str] = set()
 
@@ -50,7 +54,10 @@ class CounterBroadcaster:
         topic = str(uuid.uuid4())
         with self._lock:
             self._topics.add(topic)
-        return self._hub.open(topic=topic)
+        descriptor = self._hub.open(topic=topic)
+        # Daemon thread: replays the current value once the consumer exists.
+        threading.Thread(target=self._replay, args=(topic,), daemon=True).start()
+        return descriptor
 
     def broadcast(self, count: int) -> None:
         """Publishes the new counter value to every still-active topic."""
@@ -60,6 +67,20 @@ class CounterBroadcaster:
             topics = sorted(self._topics)
         for topic in topics:
             self._hub.publish(topic, count)
+
+    def _replay(self, topic: str) -> None:
+        """Publishes the current counter value once the link is ready.
+
+        Returns silently when the subscription is cancelled or readiness
+        never arrives — nothing to replay to in that case.
+        """
+        if not self._hub.wait_ready(topic):
+            return
+        try:
+            current = self._count_reader()
+        except Exception:
+            return
+        self._hub.publish(topic, current)
 
 
 # ─── Server time push ────────────────────────────────────────────────────────

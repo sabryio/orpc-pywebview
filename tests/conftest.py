@@ -45,6 +45,9 @@ class FakeCounterRepository(ICounterRepository):
         self._counter += 1
         return self._counter
 
+    def get_count(self) -> int:
+        return self._counter
+
     def get_state(self) -> dict[str, Any] | None:
         return self._state
 

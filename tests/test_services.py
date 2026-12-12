@@ -29,8 +29,8 @@ class TestMessageService:
         service = MessageService(repo, BackendType.PYTHON)
         result = service.get_message()
 
-        assert result.message == "🚀 Hello, World! You've clicked 1 times."
-        assert result.count == 1
+        assert result.message == "🚀 Hello, World! You've clicked 0 times."
+        assert result.count == 0
         assert result.backend == BackendType.PYTHON
         assert result.state == {"counter": 1}
 
@@ -39,16 +39,32 @@ class TestMessageService:
         service = MessageService(repo, BackendType.PYTHON)
         result = service.get_message("Alice")
 
-        assert result.message == "🚀 Hello, Alice! You've clicked 5 times."
-        assert result.count == 5
+        assert result.message == "🚀 Hello, Alice! You've clicked 4 times."
+        assert result.count == 4
 
-    def test_get_message_increments_counter(self):
+    def test_get_message_does_not_increment_counter(self):
         repo = FakeCounterRepository(count=10)
         service = MessageService(repo, BackendType.PYTHON)
-        service.get_message()
-        service.get_message()
+        first = service.get_message()
+        second = service.get_message()
 
+        assert repo._counter == 10
+        assert first.count == second.count == 10
+
+    def test_increment_advances_counter(self):
+        repo = FakeCounterRepository(count=10)
+        service = MessageService(repo, BackendType.PYTHON)
+
+        assert service.increment() == 11
+        assert service.increment() == 12
         assert repo._counter == 12
+
+    def test_current_count_reads_without_mutating(self):
+        repo = FakeCounterRepository(count=7)
+        service = MessageService(repo, BackendType.PYTHON)
+
+        assert service.current_count() == 7
+        assert repo._counter == 7
 
     def test_get_message_state_none(self):
         repo = FakeCounterRepository(state=None)
@@ -77,7 +93,7 @@ class TestMessageService:
         service = MessageService(repo, BackendType.RUST)
         result = service.get_message("Test")
 
-        assert result.message == "🚀 Hello, Test! You've clicked 1 times."
+        assert "🚀 Hello, Test! You've clicked 0 times." in result.message
 
     def test_rust_backend_uses_native_format(self, monkeypatch):
         """When Rust is available, MessageService uses _native.format_message."""
@@ -92,7 +108,7 @@ class TestMessageService:
 
         # Rust format includes the time in brackets
         assert "🚀 Hello, Rust!" in result.message
-        assert "clicked 1 times" in result.message
+        assert "clicked 0 times" in result.message
 
 
 # ---------------------------------------------------------------------------

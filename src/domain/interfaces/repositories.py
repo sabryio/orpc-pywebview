@@ -14,6 +14,10 @@ class ICounterRepository(ABC):
         """Increment counter and return new value."""
 
     @abstractmethod
+    def get_count(self) -> int:
+        """Read the current counter value without mutating it."""
+
+    @abstractmethod
     def get_state(self) -> dict[str, Any] | None:
         """Get current state."""
 

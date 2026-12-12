@@ -50,7 +50,9 @@ class Api:
             container.get_math_calculator(), container.get_backend_type()
         )
         self._system_service = SystemService(container.get_system_info_provider())
-        self._counter_stream = CounterBroadcaster(hub)
+        self._counter_stream = CounterBroadcaster(
+            hub, lambda: self._message_service.current_count()
+        )
         self._clock = ClockPusher(hub)
         self._window: webview.Window | None = None
         self.tray = None
@@ -68,24 +70,39 @@ class Api:
     def get_message(self) -> dict:
         """Get a greeting message.
 
+        Read-only: reports the current counter value without advancing it,
+        so it is safe to call during frontend initialization.
+
         Returns:
             Dictionary with message and metadata
         """
         try:
             response = self._message_service.get_message()
-            # Stream the new counter value to subscribed frontends
-            self._counter_stream.broadcast(response.count)
             return response.model_dump()
         except Exception as e:
             print(f"Error in get_message: {e}")
             raise
 
+    def increment_counter(self, payload: dict | None = None) -> dict:
+        """Advance the click counter and stream the new value.
+
+        Mutating counterpart to get_message: invoked by an explicit user
+        action (the frontend counter button), never during initialization.
+
+        Returns:
+            Dictionary with the new counter value and the active backend
+        """
+        count = self._message_service.increment()
+        self._counter_stream.broadcast(count)
+        return {"count": count, "backend": self._container.get_backend_type().value}
+
     def watch_counter(self, payload: dict | None = None) -> dict:
         """Open a subscription streaming the counter value on every change.
 
         Returns {"__sub__": id} — the JS link converts this into an
-        AsyncIterator<number>. A frame is published by CounterBroadcaster
-        each time get_message() increments the backend counter.
+        AsyncIterator<number>. The current counter value is replayed as the
+        first frame once readiness is confirmed; a new frame is published by
+        CounterBroadcaster on every increment_counter() call.
         """
         return self._counter_stream.subscribe()
 

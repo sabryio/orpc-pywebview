@@ -28,6 +28,13 @@ class TestPythonCounterRepository:
         assert repo.increment() == 2
         assert repo.increment() == 3
 
+    def test_get_count_returns_current_value(self):
+        repo = PythonCounterRepository()
+        assert repo.get_count() == 0
+        repo.increment()
+        repo.increment()
+        assert repo.get_count() == 2
+
     def test_get_state_returns_none(self):
         repo = PythonCounterRepository()
         assert repo.get_state() is None
