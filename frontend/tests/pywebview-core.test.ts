@@ -5,6 +5,7 @@ import { getEventListeners } from "node:events";
 import type { ClientContext, ClientOptions } from "@orpc/client";
 
 import {
+  BridgeAbortError,
   BridgeMethodError,
   BridgeNotReadyError,
   BridgeProtocolError,
@@ -65,7 +66,28 @@ function createApi(handlers: Record<string, (arg?: unknown) => unknown>) {
 
 const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function frame(state: ReturnType<typeof createStateBus>, id: string, frame: unknown, seq = 1): void {
+/** Fails instead of hanging when a promise never settles. */
+async function withDeadline<T>(promise: Promise<T>, ms = 50): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+// Sequence numbers are monotonic per subscription on the real wire, so the
+// helper numbers frames the same way unless a test asks for a specific one.
+let seqCounter = 0;
+function frame(
+  state: ReturnType<typeof createStateBus>,
+  id: string,
+  frame: unknown,
+  seq: number = (seqCounter += 1),
+): void {
   state.emit(FRAME_KEY, { id, seq, frame });
 }
 
@@ -541,4 +563,349 @@ test("errors instead of buffering without limit", async () => {
   assert.deepEqual(await source.next(), { done: false, value: 0 });
   assert.deepEqual(await source.next(), { done: false, value: 1 });
   await assert.rejects(() => source.next(), /buffered 2 frames/);
+});
+
+// ---------------------------------------------------------------------------
+// Edge cases: calls
+// ---------------------------------------------------------------------------
+
+test("rejects a call that was aborted before it started, without calling it", async () => {
+  const { api, calls } = createApi({ ping: () => "pong" });
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    () => callMethod(api, "ping", null, { signal: controller.signal }),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeAbortError);
+      // Still a BridgeTimeoutError, so existing handlers keep catching it.
+      assert.ok(error instanceof BridgeTimeoutError);
+      assert.equal((error as Error).name, "BridgeAbortError");
+      return true;
+    },
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("names an aborted call differently from a timed out one", async () => {
+  const api: BridgeApi = { slow: () => new Promise(() => {}) };
+  const controller = new AbortController();
+  const pending = callMethod(api, "slow", null, { signal: controller.signal });
+  controller.abort();
+
+  await assert.rejects(
+    () => pending,
+    (error: unknown) => {
+      assert.equal((error as Error).name, "BridgeAbortError");
+      return true;
+    },
+  );
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("aborting after the call finished changes nothing", async () => {
+  const { api, calls } = createApi({ ping: () => "pong" });
+  const controller = new AbortController();
+
+  assert.equal(await callMethod(api, "ping", null, { signal: controller.signal }), "pong");
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  controller.abort();
+  await tick();
+  // `null` is a value the caller chose to send, so it is still passed through.
+  assert.deepEqual(calls, [{ method: "ping", args: [null] }]);
+});
+
+test("a timed out call does not report its late rejection a second time", async () => {
+  const rejections: unknown[] = [];
+  const onRejection = (reason: unknown): void => {
+    rejections.push(reason);
+  };
+  process.on("unhandledRejection", onRejection);
+  try {
+    const api: BridgeApi = {
+      slow: () =>
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new Error("late failure")), 20);
+        }),
+    };
+    await assert.rejects(() => callMethod(api, "slow", null, { timeoutMs: 5 }), BridgeTimeoutError);
+    await tick(60);
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+  assert.deepEqual(rejections, []);
+});
+
+test("explains that pywebview never exposes an underscore-prefixed method", async () => {
+  const { api } = createApi({ visible: () => 1 });
+  await assert.rejects(
+    () => callMethod(api, "_hidden", null),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeMethodError);
+      assert.match((error as Error).message, /underscore/);
+      return true;
+    },
+  );
+});
+
+test("PywebviewLink rejects an already aborted call before waiting for the API", async () => {
+  let attempts = 0;
+  const link = new PywebviewLink({
+    getApi: () => {
+      attempts += 1;
+      return undefined;
+    },
+    retry: { attempts: 5, delayMs: 10 },
+  });
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    () =>
+      link.call(["ping"], undefined, {
+        signal: controller.signal,
+      } as ClientOptions<ClientContext>),
+    BridgeAbortError,
+  );
+  assert.equal(attempts, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Edge cases: descriptors
+// ---------------------------------------------------------------------------
+
+test("refuses a descriptor whose id is empty or blank", () => {
+  assert.equal(isSubscriptionDescriptor({ $orpc: "subscription", id: "" }), false);
+  assert.equal(isSubscriptionDescriptor({ $orpc: "subscription", id: "   " }), false);
+  assert.throws(
+    () => rejectMalformedDescriptor({ $orpc: "subscription", id: "" }),
+    BridgeProtocolError,
+  );
+});
+
+test("PywebviewLink refuses a descriptor with an empty id instead of opening a dead stream", async () => {
+  const { api } = createApi({ broken: () => ({ $orpc: "subscription", id: "" }) });
+  const link = new PywebviewLink({ getApi: () => api, retry: false });
+
+  await assert.rejects(
+    () => link.call(["broken"], undefined, {} as ClientOptions<ClientContext>),
+    BridgeProtocolError,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Edge cases: streams
+// ---------------------------------------------------------------------------
+
+test("drops a frame whose sequence number was already delivered", async () => {
+  const state = createStateBus();
+  const { api } = createApi({ sub_ready: () => ({ ready: true }) });
+  const gaps: unknown[] = [];
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+    onFrameGap: (gap) => gaps.push(gap),
+  });
+
+  frame(state, "s1", { event: "message", data: "once" }, 1);
+  frame(state, "s1", { event: "message", data: "once" }, 1);
+  frame(state, "s1", { event: "close" }, 2);
+
+  assert.deepEqual(await source.next(), { done: false, value: "once" });
+  assert.deepEqual(await source.next(), { done: true, value: undefined });
+  assert.deepEqual(gaps, [{ streamId: "s1", expected: 2, received: 1 }]);
+});
+
+test("cancels the subscription when the consumer buffer overflows", async () => {
+  const state = createStateBus();
+  const { api, calls } = createApi({ sub_ready: () => ({ ready: true }), sub_cancel: () => ({}) });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+    maxBufferedFrames: 2,
+  });
+
+  for (let value = 0; value < 3; value += 1) {
+    frame(state, "s1", { event: "message", data: value });
+  }
+  assert.deepEqual(await source.next(), { done: false, value: 0 });
+  assert.deepEqual(await source.next(), { done: false, value: 1 });
+  await assert.rejects(() => source.next(), /buffered 2 frames/);
+
+  // Python must stop producing: nobody is reading this stream any more.
+  await tick();
+  assert.deepEqual(calls.at(-1), { method: "sub_cancel", args: ["s1"] });
+  assert.equal(state.count(FRAME_KEY), 0);
+});
+
+test("cancels the subscription when the stream never starts", async () => {
+  const state = createStateBus();
+  const { api, calls } = createApi({
+    sub_ready: () => new Promise(() => {}),
+    sub_cancel: () => ({}),
+  });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 20,
+  });
+
+  await assert.rejects(() => source.next(), BridgeTimeoutError);
+  await tick();
+  assert.deepEqual(calls.at(-1), { method: "sub_cancel", args: ["s1"] });
+});
+
+test("ends the stream on an envelope without a frame", async () => {
+  const state = createStateBus();
+  const { api, calls } = createApi({ sub_ready: () => ({ ready: true }), sub_cancel: () => ({}) });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+  });
+
+  state.emit(FRAME_KEY, { id: "s1", seq: 1 });
+  await assert.rejects(() => withDeadline(source.next()), BridgeProtocolError);
+  await tick();
+  assert.deepEqual(calls.at(-1), { method: "sub_cancel", args: ["s1"] });
+});
+
+test("ends the stream on a frame event it does not know", async () => {
+  const state = createStateBus();
+  const { api } = createApi({ sub_ready: () => ({ ready: true }) });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+  });
+
+  frame(state, "s1", { event: "yield" }, 1);
+  await assert.rejects(
+    () => withDeadline(source.next()),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeProtocolError);
+      assert.match((error as Error).message, /unknown frame event/);
+      return true;
+    },
+  );
+});
+
+test("ignores frames that arrive after the terminal frame", async () => {
+  const state = createStateBus();
+  const { api } = createApi({ sub_ready: () => ({ ready: true }) });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+  });
+
+  frame(state, "s1", { event: "message", data: 1 });
+  frame(state, "s1", { event: "close" });
+  frame(state, "s1", { event: "message", data: "after the end" });
+
+  assert.deepEqual(await source.next(), { done: false, value: 1 });
+  assert.deepEqual(await source.next(), { done: true, value: undefined });
+  assert.deepEqual(await source.next(), { done: true, value: undefined });
+});
+
+test("settles every pending next() call when a frame arrives", async () => {
+  const state = createStateBus();
+  const { api } = createApi({ sub_ready: () => ({ ready: true }) });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+  });
+
+  const first = source.next();
+  const second = source.next();
+  frame(state, "s1", { event: "message", data: "one" });
+  frame(state, "s1", { event: "message", data: "two" });
+
+  // Both calls must settle: neither may be left waiting on a wake-up that was
+  // handed to the other one.
+  const results = await withDeadline(Promise.all([first, second]));
+  assert.deepEqual(results, [
+    { done: false, value: "one" },
+    { done: false, value: "two" },
+  ]);
+});
+
+test("waits for the state channel before the readiness handshake", async () => {
+  const state = createStateBus();
+  const { api, calls } = createApi({ sub_ready: () => ({ ready: true }) });
+  let release: () => void = () => {};
+  const wired = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+    awaitState: () => wired,
+  });
+
+  await tick();
+  assert.deepEqual(calls, []);
+
+  release();
+  await tick();
+  assert.deepEqual(calls, [{ method: "sub_ready", args: ["s1"] }]);
+});
+
+test("maxBufferedFrames: 0 means no bound, like the timeout options", async () => {
+  const state = createStateBus();
+  const { api } = createApi({ sub_ready: () => ({ ready: true }) });
+  const source = createFrameSource({
+    id: "s1",
+    api,
+    subscribeState: state.subscribe,
+    streamReadyTimeoutMs: 0,
+    maxBufferedFrames: 0,
+  });
+
+  for (let value = 0; value < 5; value += 1) {
+    frame(state, "s1", { event: "message", data: value });
+  }
+  for (let value = 0; value < 5; value += 1) {
+    assert.deepEqual(await source.next(), { done: false, value });
+  }
+});
+
+test("many concurrent streams each receive only their own frames", async () => {
+  const state = createStateBus();
+  const { api } = createApi({ sub_ready: () => ({ ready: true }), sub_cancel: () => ({}) });
+  const count = 25;
+  const sources = Array.from({ length: count }, (_, index) =>
+    createFrameSource({
+      id: `s${index}`,
+      api,
+      subscribeState: state.subscribe,
+      streamReadyTimeoutMs: 0,
+    }),
+  );
+  assert.equal(state.count(FRAME_KEY), count);
+
+  for (let index = 0; index < count; index += 1) {
+    frame(state, `s${index}`, { event: "message", data: index });
+  }
+  const values = await withDeadline(Promise.all(sources.map((source) => source.next())));
+  assert.deepEqual(
+    values.map((result) => result.value),
+    Array.from({ length: count }, (_, index) => index),
+  );
+
+  await Promise.all(sources.map((source) => source.close()));
+  assert.equal(state.count(FRAME_KEY), 0);
 });

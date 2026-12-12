@@ -25,7 +25,8 @@
  * Python assigns `window.state.orpc_frame = {id, seq, frame}` and the link
  * routes each envelope to the iterator that owns `id`.
  *
- * Readiness handshake: right after installing its frame handler the link calls
+ * Readiness handshake: right after installing its frame handler — and after the
+ * state channel that carries frames is attached — the link calls
  * `api.sub_ready("<id>")`. Python holds the stream's frames until then, so no
  * frame is published before the consumer exists. `sub_cancel("<id>")` stops
  * production when the iterator is closed or aborted. Both method names are
@@ -38,8 +39,9 @@
 import { AsyncIteratorClass } from "@orpc/client";
 import type { ClientContext, ClientLink, ClientOptions } from "@orpc/client";
 
-import { onStateChange } from "../pywebview-state.ts";
+import { onStateChange, stateChannelReady } from "../pywebview-state.ts";
 import {
+  BridgeAbortError,
   DEFAULT_LINK_OPTIONS,
   callMethod,
   createFrameSource,
@@ -69,6 +71,12 @@ export class PywebviewLink implements ClientLink<ClientContext> {
     input: unknown,
     options: ClientOptions<ClientContext>,
   ): Promise<unknown> {
+    // Waiting for an API that is already known to be abandoned only delays the
+    // answer the caller is going to get anyway.
+    if (options.signal?.aborted) {
+      throw new BridgeAbortError("call aborted before it started");
+    }
+
     const api = await resolveApi(
       this.options.getApi ?? defaultGetApi,
       this.options.retry ?? DEFAULT_LINK_OPTIONS.retry,
@@ -96,6 +104,10 @@ export class PywebviewLink implements ClientLink<ClientContext> {
       id: subscriptionId(result),
       api,
       subscribeState: this.options.subscribeState ?? onStateChange,
+      // The handshake must not run before the frame channel is listening: a
+      // frame flushed by `sub_ready` into a channel nobody has wired yet is a
+      // frame the consumer never sees.
+      awaitState: this.options.awaitState ?? stateChannelReady,
       frameStateKey: this.options.frameStateKey,
       readyMethod: this.options.readyMethod,
       cancelMethod: this.options.cancelMethod,

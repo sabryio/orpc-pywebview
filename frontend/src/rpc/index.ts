@@ -23,6 +23,7 @@ export { contract } from "./contract";
 export { PywebviewLink } from "./link";
 export type { LinkOptions } from "./link";
 export {
+  BridgeAbortError,
   BridgeMethodError,
   BridgeNotReadyError,
   BridgeProtocolError,
